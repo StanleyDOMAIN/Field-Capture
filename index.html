@@ -1,0 +1,105 @@
+<!doctype html>
+<html lang="en-AU">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#153e70">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Field Capture">
+<meta name="referrer" content="no-referrer">
+<title>Field Capture</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icons/icon-192.png">
+<link rel="apple-touch-icon" href="icons/icon-180.png">
+<link rel="stylesheet" href="css/app.css">
+</head>
+<body>
+<div id="app">
+
+  <section id="setupView" class="center-view" hidden>
+    <h1>Setup required</h1>
+    <p>Add your Supabase URL and publishable key to <code>js/config.js</code>, then redeploy.</p>
+  </section>
+
+  <section id="signInView" class="center-view" hidden>
+    <img src="icons/icon-192.png" alt="" width="72" height="72">
+    <h1>Field Capture</h1>
+    <form id="signInForm" class="stack">
+      <label for="email">Email</label>
+      <input id="email" type="email" autocomplete="username" inputmode="email" required>
+      <label for="password">Password</label>
+      <input id="password" type="password" autocomplete="current-password" required>
+      <button id="signInBtn" class="btn primary" type="submit">Sign in</button>
+      <p id="signInMsg" class="msg" role="alert"></p>
+    </form>
+  </section>
+
+  <div id="mainView" hidden>
+    <header class="topbar">
+      <button id="menuBtn" class="icon-btn" type="button" aria-label="Open projects" aria-controls="drawer" aria-expanded="false">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h18M3 12h18M3 18h18"/></svg>
+      </button>
+      <div class="topbar-title" id="topTitle">Field Capture</div>
+      <button id="syncBtn" class="sync" type="button"><span class="dot" aria-hidden="true"></span><span id="syncText">—</span></button>
+    </header>
+
+    <div id="backdrop" class="backdrop" hidden></div>
+
+    <nav id="drawer" class="drawer" aria-label="Projects">
+      <div class="drawer-head">
+        <strong>Projects</strong>
+        <button id="closeDrawer" class="icon-btn only-mobile" type="button" aria-label="Close projects">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>
+        </button>
+      </div>
+      <div class="drawer-body">
+        <h3>Active</h3>
+        <ul id="activeList" class="proj-list"></ul>
+        <h3>Completed</h3>
+        <ul id="completedList" class="proj-list"></ul>
+      </div>
+      <div class="drawer-foot">
+        <div class="muted" id="accountEmail"></div>
+        <button id="signOutBtn" class="btn ghost" type="button">Sign out</button>
+      </div>
+    </nav>
+
+    <main id="content" class="content" tabindex="-1">
+      <div id="emptyState" class="empty" hidden>
+        <h2>No projects yet</h2>
+        <p>On your computer, open a WE shot list, click the extension and choose <strong>Send to Field App</strong>. It will appear here.</p>
+        <button id="emptyRefresh" class="btn primary" type="button">Check again</button>
+      </div>
+
+      <div id="projectView" hidden>
+        <section class="proj-header">
+          <h1 id="projSuburb"></h1>
+          <div id="projName" class="muted"></div>
+          <div class="progress-row">
+            <span id="videoCount" class="big-count"></span>
+            <span id="unplacedChip" class="chip warn" hidden></span>
+          </div>
+          <div class="bar" role="progressbar" aria-label="Video capture progress" aria-valuemin="0" id="videoBar"><span></span></div>
+        </section>
+
+        <div class="filters" role="group" aria-label="Filter video shots" id="filters">
+          <button type="button" data-filter="all">All</button>
+          <button type="button" data-filter="outstanding">To do</button>
+          <button type="button" data-filter="completed">Done</button>
+          <button type="button" data-filter="skipped">Skipped</button>
+          <button type="button" data-filter="unplaced">Not placed</button>
+        </div>
+
+        <h2 class="section-title">Video shots</h2>
+        <ol id="shotList" class="shot-list"></ol>
+        <p id="filterEmpty" class="muted center" hidden>Nothing in this filter.</p>
+      </div>
+    </main>
+  </div>
+
+  <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+</div>
+<script type="module" src="js/app.js"></script>
+</body>
+</html>
