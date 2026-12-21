@@ -3,8 +3,12 @@
 // lookup is never repeated across devices. Results that are too vague (suburb,
 // postcode, city level) or too far from the suburb are rejected and the shot
 // stays "Location not placed" rather than getting a misleading pin.
+//
+// suggest() powers the "Add a shot" search box. There the photographer picks the
+// result themselves, so results aren't filtered by type or distance.
 
 const ENDPOINT = 'https://api.geoapify.com/v1/geocode/search';
+const AUTOCOMPLETE = 'https://api.geoapify.com/v1/geocode/autocomplete';
 const VAGUE_TYPES = new Set(['country', 'state', 'county', 'city', 'suburb', 'district', 'postcode', 'unknown']);
 export const MAX_DISTANCE_KM = 20;
 export const MIN_CONFIDENCE = 0.5;
@@ -56,20 +60,31 @@ export function acceptResult(result, centre) {
   return { lat, lng };
 }
 
+/** Turns an autocomplete result into {lat,lng,label,sub,address}, or null if unusable. */
+export function toSuggestion(r) {
+  if (!r) return null;
+  const lat = Number(r.lat);
+  const lng = Number(r.lon);
+  if (!validLatLng(lat, lng)) return null;
+  const label = String(r.name || r.address_line1 || r.formatted || '').trim();
+  if (!label) return null;
+  const sub = String(r.name ? (r.formatted || '') : (r.address_line2 || '')).trim();
+  return { lat, lng, label, sub: sub === label ? '' : sub, address: String(r.formatted || label).trim() };
+}
+
 export function createGeocoder({ key, fetchImpl, delayMs = 260, sleep } = {}) {
   const doFetch = fetchImpl || ((...a) => fetch(...a));
   const wait = sleep || (ms => new Promise(r => setTimeout(r, ms)));
   let last = 0;
 
-  async function search(text, centre, signal) {
+  async function request(endpoint, params, signal) {
     const gap = last + delayMs - Date.now();
     if (gap > 0) await wait(gap); // stay well under the free plan's 5 requests/second
     last = Date.now();
     if (signal && signal.aborted) throw new GeoError('aborted', 'Stopped');
-    const p = new URLSearchParams({ text, format: 'json', limit: '1', filter: 'countrycode:au', apiKey: key });
-    if (centre) p.set('bias', `proximity:${centre.lng},${centre.lat}`);
+    const p = new URLSearchParams({ ...params, format: 'json', filter: 'countrycode:au', apiKey: key });
     let res;
-    try { res = await doFetch(`${ENDPOINT}?${p}`, { signal }); }
+    try { res = await doFetch(`${endpoint}?${p}`, { signal }); }
     catch (_) {
       if (signal && signal.aborted) throw new GeoError('aborted', 'Stopped');
       throw new GeoError('network', 'Network unavailable');
@@ -78,7 +93,13 @@ export function createGeocoder({ key, fetchImpl, delayMs = 260, sleep } = {}) {
     if (res.status === 401 || res.status === 403) throw new GeoError('key', 'Location lookup key is missing or not allowed for this site');
     if (!res.ok) throw new GeoError('server', 'Location lookup service had a problem');
     const data = await res.json();
-    return (data && Array.isArray(data.results) && data.results[0]) || null;
+    return (data && Array.isArray(data.results)) ? data.results : [];
+  }
+
+  async function search(text, centre, signal) {
+    const params = { text, limit: '1' };
+    if (centre) params.bias = `proximity:${centre.lng},${centre.lat}`;
+    return (await request(ENDPOINT, params, signal))[0] || null;
   }
 
   return {
@@ -97,6 +118,17 @@ export function createGeocoder({ key, fetchImpl, delayMs = 260, sleep } = {}) {
         if (hit) return hit;
       }
       return null;
+    },
+    /** Search-as-you-type for the "Add a shot" form. Nearest to the suburb first. */
+    async suggest(text, centre, signal) {
+      const params = { text, limit: '6' };
+      if (centre) params.bias = `proximity:${centre.lng},${centre.lat}`;
+      const out = [];
+      for (const r of await request(AUTOCOMPLETE, params, signal)) {
+        const s = toSuggestion(r);
+        if (s && !out.some(o => o.address === s.address)) out.push(s);
+      }
+      return out;
     },
   };
 }

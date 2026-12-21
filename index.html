@@ -18,7 +18,6 @@
 </head>
 <body>
 <div id="app">
-
   <section id="setupView" class="center-view" hidden>
     <h1>Setup required</h1>
     <p>Add your Supabase URL and publishable key to <code>js/config.js</code>, then redeploy.</p>
@@ -47,7 +46,6 @@
     </header>
 
     <div id="backdrop" class="backdrop" hidden></div>
-
     <nav id="drawer" class="drawer" aria-label="Projects">
       <div class="drawer-head">
         <strong>Projects</strong>
@@ -89,50 +87,107 @@
           </div>
         </section>
 
-        <section id="mapSection" class="map-section" aria-label="Map of video shot locations">
-          <div class="map-bar">
-            <h2 class="section-title">Map</h2>
-            <button id="mapToggle" class="chip-btn" type="button" aria-expanded="true" aria-controls="mapBody">Hide map</button>
-          </div>
-          <div id="mapBody" class="map-body">
-            <div id="map" class="map" role="application" aria-label="Interactive map"></div>
-            <div class="map-tools" role="group" aria-label="Map tools">
-              <button id="mapFull" class="map-tool" type="button" aria-label="Full screen map">
-                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg>
-              </button>
-              <button id="mapLocate" class="map-tool" type="button" aria-label="Show my location">
-                <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3"/></svg>
-              </button>
-              <button id="mapFit" class="map-tool" type="button" aria-label="Show all pins">
-                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 21s-6-5.3-6-10a6 6 0 0 1 12 0c0 4.7-6 10-6 10z"/><circle cx="12" cy="11" r="2"/></svg>
-              </button>
-            </div>
-            <div id="mapEmpty" class="map-empty" hidden>No pins to show yet. Use <strong>Place on map</strong> on a shot below.</div>
-            <div id="placeBar" class="place-bar" role="region" aria-live="polite" hidden>
-              <div id="placeText" class="place-text"></div>
-              <div class="place-actions">
-                <button id="placeSave" class="btn primary" type="button" disabled>Save pin</button>
-                <button id="placeHere" class="btn ghost-dark" type="button">Use my location</button>
-                <button id="placeCancel" class="btn ghost-dark" type="button">Cancel</button>
-              </div>
-            </div>
-          </div>
-        </section>
-
-        <div class="filters" role="group" aria-label="Filter video shots" id="filters">
-          <button type="button" data-filter="all">All</button>
-          <button type="button" data-filter="outstanding">To do</button>
-          <button type="button" data-filter="completed">Done</button>
-          <button type="button" data-filter="skipped">Skipped</button>
-          <button type="button" data-filter="unplaced">Not placed</button>
+        <div id="tabs" class="tabs" role="tablist" aria-label="Shot lists">
+          <button id="tabVideo" type="button" role="tab" data-tab="video" aria-controls="videoPanel" aria-selected="true">Video</button>
+          <button id="tabPhotos" type="button" role="tab" data-tab="photos" aria-controls="photoPanel" aria-selected="false">Photos</button>
         </div>
 
-        <h2 class="section-title">Video shots</h2>
-        <ol id="shotList" class="shot-list"></ol>
-        <p id="filterEmpty" class="muted center" hidden>Nothing in this filter.</p>
+        <div id="videoPanel" role="tabpanel" aria-labelledby="tabVideo">
+          <section id="mapSection" class="map-section" aria-label="Map of video shot locations">
+            <div class="map-bar">
+              <h2 class="section-title">Map</h2>
+              <button id="mapToggle" class="chip-btn" type="button" aria-expanded="true" aria-controls="mapBody">Hide map</button>
+            </div>
+            <div id="mapBody" class="map-body">
+              <div id="map" class="map" role="application" aria-label="Interactive map"></div>
+              <div class="map-tools" role="group" aria-label="Map tools">
+                <button id="mapFull" class="map-tool" type="button" aria-label="Full screen map">
+                  <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg>
+                </button>
+                <button id="mapLocate" class="map-tool" type="button" aria-label="Show my location">
+                  <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3"/></svg>
+                </button>
+                <button id="mapFit" class="map-tool" type="button" aria-label="Show all pins">
+                  <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 21s-6-5.3-6-10a6 6 0 0 1 12 0c0 4.7-6 10-6 10z"/><circle cx="12" cy="11" r="2"/></svg>
+                </button>
+              </div>
+              <div id="mapEmpty" class="map-empty" hidden>No pins to show yet. Use <strong>Place on map</strong> on a shot below.</div>
+              <div id="placeBar" class="place-bar" role="region" aria-live="polite" hidden>
+                <div id="placeText" class="place-text"></div>
+                <div class="place-actions">
+                  <button id="placeSave" class="btn primary" type="button" disabled>Save pin</button>
+                  <button id="placeHere" class="btn ghost-dark" type="button">Use my location</button>
+                  <button id="placeCancel" class="btn ghost-dark" type="button">Cancel</button>
+                </div>
+              </div>
+            </div>
+          </section>
+
+          <div class="filters" role="group" aria-label="Filter video shots" id="filters">
+            <button type="button" data-filter="all">All</button>
+            <button type="button" data-filter="outstanding">To do</button>
+            <button type="button" data-filter="completed">Done</button>
+            <button type="button" data-filter="skipped">Skipped</button>
+            <button type="button" data-filter="unplaced">Not placed</button>
+          </div>
+
+          <div class="list-bar">
+            <h2 class="section-title">Video shots</h2>
+            <button id="addShotBtn" class="chip-btn add" type="button">+ Add shot</button>
+          </div>
+          <ol id="shotList" class="shot-list"></ol>
+          <p id="filterEmpty" class="muted center" hidden>Nothing in this filter.</p>
+        </div>
+
+        <div id="photoPanel" role="tabpanel" aria-labelledby="tabPhotos" hidden>
+          <p class="muted photo-intro">Separate from the video list. Capture one image of each subject. The list is in curation order.</p>
+          <ol id="photoList" class="photo-list"></ol>
+        </div>
       </div>
     </main>
   </div>
+
+  <div id="sheetBackdrop" class="backdrop sheet-backdrop" hidden></div>
+  <section id="addSheet" class="sheet" role="dialog" aria-modal="true" aria-labelledby="addTitle" hidden>
+    <form id="addForm" novalidate>
+      <div class="sheet-head">
+        <h2 id="addTitle">Add a shot</h2>
+        <button id="addClose" class="icon-btn" type="button" aria-label="Close">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>
+        </button>
+      </div>
+      <div class="sheet-body stack">
+        <label for="addName">Shot name</label>
+        <input id="addName" type="text" maxlength="200" autocomplete="off" enterkeyhint="next">
+        <label for="addSection">Section</label>
+        <select id="addSection"></select>
+        <label for="addDesc">What to capture <span class="muted">(optional)</span></label>
+        <textarea id="addDesc" rows="3" maxlength="2000"></textarea>
+        <fieldset class="loc-box">
+          <legend>Location</legend>
+          <div id="addLocChosen" class="loc-chosen" hidden>
+            <span id="addLocText"></span>
+            <button id="addLocClear" class="chip-btn" type="button">Change</button>
+          </div>
+          <div id="addLocPick" class="loc-pick">
+            <div id="addSearchWrap">
+              <label for="addSearch" class="sr-only">Search for a place or address</label>
+              <input id="addSearch" type="search" placeholder="Search a place or address" autocomplete="off" enterkeyhint="search">
+              <p id="addSearchMsg" class="muted loc-hint" aria-live="polite"></p>
+              <ul id="addResults" class="results"></ul>
+            </div>
+            <button id="addUseGps" class="btn ghost-dark" type="button">Use my current location</button>
+            <p class="muted loc-hint">Or save and tap the map to place it.</p>
+          </div>
+        </fieldset>
+        <p id="addMsg" class="msg" role="alert"></p>
+      </div>
+      <div class="sheet-foot">
+        <button id="addSave" class="btn primary" type="submit">Save &amp; place on map</button>
+        <button id="addNoLoc" class="btn ghost" type="button">Save without location</button>
+      </div>
+    </form>
+  </section>
 
   <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
 </div>

@@ -3,7 +3,7 @@
 // lookups, navigation links), so project data and tokens are never cached here,
 // and map tiles follow the tile server's own caching rules.
 // Bump VERSION on every deploy so phones pick up the new version automatically.
-const VERSION = 'nfc-shell-v5.1.0';
+const VERSION = 'nfc-shell-v5.2.0';
 const SHELL = [
   './',
   './index.html',
@@ -38,7 +38,6 @@ self.addEventListener('fetch', event => {
   if (req.method !== 'GET') return;
   const url = new URL(req.url);
   if (url.origin !== self.location.origin) return;
-
   // Network first so new deploys appear immediately; cached shell when offline.
   event.respondWith(
     fetch(req)

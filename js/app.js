@@ -1,7 +1,7 @@
 import { SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY, MAP_TILE_URL, MAP_ATTRIBUTION, GEOAPIFY_KEY } from './config.js';
 import { createClient, isConfigured, q } from './sb.js';
 import { FieldMap } from './map.js';
-import { createGeocoder, buildQueries, validLatLng, GeoError } from './geocode.js';
+import { createGeocoder, buildQueries, validLatLng, distanceKm, GeoError } from './geocode.js';
 
 // Online-only (offline queueing is a later phase). Status changes are optimistic.
 //
@@ -13,13 +13,20 @@ import { createGeocoder, buildQueries, validLatLng, GeoError } from './geocode.j
 // coordinates are looked up once from their WE address (Geoapify), and the
 // result is saved to Supabase so no device repeats the lookup. Anything that
 // can't be found confidently stays "Location not placed" and can be pinned by hand.
+//
+// v5.2: photographers can add their own video shots (search, GPS or map pin),
+// and each project has a Photos tab with the photo carousel checklist.
 
 const $ = id => document.getElementById(id);
 const LAST_PROJECT_KEY = 'nfc.lastProject';
 const MAP_HIDDEN_KEY = 'nfc.mapHidden';
+const TAB_KEY = 'nfc.tab';
 const MIN_FOCUS_REFRESH_MS = 15000;
+const PHOTO_SAVE_DELAY_MS = 700;   // batches quick +/+/+ taps into one save
+const SEARCH_DELAY_MS = 450;       // waits for a pause in typing before searching
 const STATUS_LABEL = { outstanding: 'To do', completed: 'Done', skipped: 'Skipped' };
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const OFFLINE_MSG = 'You’re offline. Changes can’t be saved until the signal returns.';
 
 const browserStore = {
   get: async k => { try { return JSON.parse(localStorage.getItem(k)); } catch (_) { return null; } },
@@ -30,9 +37,15 @@ const browserStore = {
 const state = {
   projects: [],
   currentId: null,
+  tab: localStorage.getItem(TAB_KEY) === 'photos' ? 'photos' : 'video',
   shots: [],                // server-confirmed rows
   optimistic: new Map(),    // shotId -> status shown while a save is in flight
   queues: new Map(),        // shotId -> promise chain (serialises saves per shot)
+  photos: [],               // server-confirmed photo checklist rows
+  photoPending: new Map(),  // photoId -> unsaved values shown on screen
+  photoTimers: new Map(),   // photoId -> save timer
+  photoQueues: new Map(),   // photoId -> promise chain
+  editingTarget: null,      // photoId whose target is being edited
   filter: 'all',
   inFlight: 0,
   lastSync: null,
@@ -43,6 +56,7 @@ const state = {
   placing: null,            // { shotId, latlng, source }
   centres: new Map(),       // projectId -> suburb centre {lat,lng} | null
   geo: { running: false, projectId: null, ctrl: null, done: 0, total: 0, found: 0 },
+  add: { open: false, loc: null, results: [], ctrl: null, timer: null, saving: false, centre: null, returnFocus: null },
 };
 
 let sb = null;
@@ -57,7 +71,7 @@ function el(tag, props = {}, ...children) {
     if (v === undefined || v === null || v === false) continue;
     if (k === 'class') node.className = v;
     else if (k === 'dataset') Object.assign(node.dataset, v);
-    else if (k === 'text') node.textContent = v; // scraped text is never parsed as HTML
+    else if (k === 'text') node.textContent = v; // scraped/typed text is never parsed as HTML
     else node.setAttribute(k, v === true ? '' : v);
   }
   for (const c of children) if (c !== null && c !== undefined && c !== false) node.append(c);
@@ -83,6 +97,8 @@ const shotStatus = shot => state.optimistic.get(shot.id) ?? shot.status;
 const isPlaced = shot => typeof shot.latitude === 'number' && typeof shot.longitude === 'number';
 const currentProject = () => state.projects.find(p => p.id === state.currentId) || null;
 const findShot = id => state.shots.find(s => s.id === id) || null;
+const findPhoto = id => state.photos.find(p => p.id === id) || null;
+const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
 
 function navUrls(shot) {
   if (isPlaced(shot)) {
@@ -136,6 +152,7 @@ async function handleAuthError(err) {
 
 // ---------- Drawer ----------
 const desktop = () => window.matchMedia('(min-width: 900px)').matches;
+
 function openDrawer(open) {
   if (desktop()) return;
   $('drawer').classList.toggle('open', open);
@@ -151,6 +168,12 @@ function projectProgress(p) {
   return { total, done, pct: total ? Math.round(done / total * 100) : 0 };
 }
 
+function projectPhotoProgress(p) {
+  if (p.id === state.currentId) return photoProgress();
+  const rows = p.photo_shots || [];
+  return { total: rows.length, done: rows.filter(r => r.is_complete || r.not_applicable).length };
+}
+
 function renderDrawer() {
   for (const [listId, status] of [['activeList', 'active'], ['completedList', 'completed']]) {
     const list = $(listId);
@@ -159,16 +182,36 @@ function renderDrawer() {
     if (!items.length) { list.append(el('li', { class: 'empty-item', text: status === 'active' ? 'No active projects' : 'None' })); continue; }
     for (const p of items) {
       const { total, done, pct } = projectProgress(p);
+      const ph = projectPhotoProgress(p);
       const bar = el('div', { class: 'bar' }, el('span'));
       bar.firstChild.style.width = pct + '%';
       const btn = el('button', { type: 'button', class: 'proj-btn', 'aria-current': p.id === state.currentId ? 'true' : 'false' },
         el('strong', { text: p.suburb }),
         p.project_name && p.project_name !== p.suburb ? el('div', { class: 'meta', text: p.project_name }) : null,
-        el('div', { class: 'meta', text: `Video ${done}/${total} · ${new Date(p.created_at).toLocaleDateString()}` }),
+        el('div', { class: 'meta', text: [`Video ${done}/${total}`, ph.total ? `Photos ${ph.done}/${ph.total}` : null, new Date(p.created_at).toLocaleDateString()].filter(Boolean).join(' · ') }),
         bar);
       btn.addEventListener('click', () => { location.hash = `#/project/${p.id}`; openDrawer(false); });
       list.append(el('li', {}, btn));
     }
+  }
+}
+
+// ---------- Tabs ----------
+function setTab(tab) {
+  if (tab !== 'video' && tab !== 'photos') return;
+  if (tab === state.tab) return;
+  if (tab !== 'video') {
+    if (state.placing) endPlacing();
+    if ($('mapSection').classList.contains('full')) setFull(false);
+    fieldMap?.closePopup();
+  }
+  state.tab = tab;
+  state.editingTarget = null;
+  localStorage.setItem(TAB_KEY, tab);
+  renderProject();
+  if (tab === 'video' && fieldMap) {
+    fieldMap.invalidate(); // the map can't measure itself while its tab is hidden
+    setTimeout(() => { if (fieldMap && !fieldMap.fitted && fieldMap.hasPins()) fieldMap.fitAll(state.centres.get(state.currentId)); }, 150);
   }
 }
 
@@ -181,13 +224,22 @@ function visibleShots() {
   });
 }
 
+function setBar(done, total, label) {
+  const bar = $('videoBar');
+  bar.setAttribute('aria-label', label);
+  bar.setAttribute('aria-valuemax', String(total));
+  bar.setAttribute('aria-valuenow', String(done));
+  bar.firstElementChild.style.width = (total ? Math.round(done / total * 100) : 0) + '%';
+}
+
 function renderProject() {
   const project = currentProject();
   $('emptyState').hidden = !!project || state.projects.length > 0;
   $('projectView').hidden = !project;
   if (!project) { $('topTitle').textContent = 'Field Capture'; renderDrawer(); return; }
-
   ensureMap();
+  const onVideo = state.tab === 'video';
+
   $('topTitle').textContent = project.suburb;
   $('projSuburb').textContent = project.suburb;
   $('projName').textContent = project.project_name && project.project_name !== project.suburb ? project.project_name : '';
@@ -195,12 +247,27 @@ function renderProject() {
   const total = state.shots.length;
   const done = state.shots.filter(s => shotStatus(s) === 'completed').length;
   const unplaced = state.shots.filter(s => !isPlaced(s)).length;
-  $('videoCount').textContent = `Video capture: ${done} of ${total} completed`;
-  const bar = $('videoBar');
-  bar.setAttribute('aria-valuemax', String(total));
-  bar.setAttribute('aria-valuenow', String(done));
-  bar.firstElementChild.style.width = (total ? Math.round(done / total * 100) : 0) + '%';
-  $('unplacedChip').hidden = unplaced === 0;
+  const ph = photoProgress();
+
+  // Tabs
+  for (const [id, tab, text] of [['tabVideo', 'video', `Video ${done}/${total}`], ['tabPhotos', 'photos', `Photos ${ph.done}/${ph.total}`]]) {
+    const t = $(id);
+    t.textContent = text;
+    t.setAttribute('aria-selected', String(state.tab === tab));
+    t.tabIndex = state.tab === tab ? 0 : -1;
+  }
+  $('videoPanel').hidden = !onVideo;
+  $('photoPanel').hidden = onVideo;
+
+  // Header shows the progress for the tab you're on
+  if (onVideo) {
+    $('videoCount').textContent = `Video capture: ${done} of ${total} completed`;
+    setBar(done, total, 'Video capture progress');
+  } else {
+    $('videoCount').textContent = `Photos: ${ph.done} of ${ph.total} items done · ${plural(ph.images, 'image')}`;
+    setBar(ph.done, ph.total, 'Photo checklist progress');
+  }
+  $('unplacedChip').hidden = !onVideo || unplaced === 0;
   $('unplacedChip').textContent = `⚑ ${unplaced} location${unplaced === 1 ? '' : 's'} not placed`;
   renderGeo();
 
@@ -212,10 +279,12 @@ function renderProject() {
     b.setAttribute('aria-pressed', String(f === state.filter));
     b.textContent = `${labels[f]} (${counts[f]})`;
   }
-
   const visible = visibleShots();
   $('shotList').replaceChildren(...visible.map(renderShot));
   $('filterEmpty').hidden = visible.length > 0;
+  $('addShotBtn').disabled = project.status === 'archived';
+
+  renderPhotos();
   renderDrawer();
   renderMap();
 }
@@ -227,7 +296,6 @@ function renderShot(shot) {
       value === 'completed' ? '✓ Done' : value === 'skipped' ? 'Skip' : 'To do',
       () => setStatus(shot.id, value),
       { dataset: { set: value }, 'aria-pressed': String(status === value) })));
-
   const links = [];
   if (fieldMap) {
     if (isPlaced(shot)) links.push(button('Show on map', () => showOnMap(shot.id), { class: 'map-link' }));
@@ -235,11 +303,11 @@ function renderShot(shot) {
   }
   const urls = navUrls(shot);
   if (urls) links.push(extLink(urls.google, 'Google Maps'), extLink(urls.apple, 'Apple Maps'));
-
+  if (shot.added_in_field) links.push(button('Delete', () => deleteShot(shot.id), { class: 'danger-link', 'aria-label': `Delete shot ${shot.display_order}` }));
   const badges = [];
+  if (shot.added_in_field) badges.push(el('span', { class: 'chip field', text: '＋ Added in field' }));
   if (!isPlaced(shot)) badges.push(el('span', { class: 'chip warn', text: '⚑ Location not placed' }));
-  else if (shot.location_source === 'geocoded') badges.push(el('span', { class: 'chip approx', text: '≈ Pin from address — check it' }));
-
+  else if (shot.location_source === 'geocoded' && !shot.added_in_field) badges.push(el('span', { class: 'chip approx', text: '≈ Pin from address — check it' }));
   return el('li', { class: `shot${shot.id === state.selectedId ? ' selected' : ''}`, dataset: { status }, id: `shot-${shot.id}` },
     el('div', { class: 'shot-top' },
       el('span', { class: 'num', 'aria-hidden': 'true', text: String(shot.display_order) }),
@@ -250,6 +318,7 @@ function renderShot(shot) {
         badges.length ? el('div', { class: 'badges' }, ...badges) : null)),
     shot.shot_description ? el('p', { class: 'shot-desc', text: shot.shot_description }) : null,
     shot.capture_instructions ? el('p', { class: 'shot-note', text: shot.capture_instructions }) : null,
+    shot.notes ? el('p', { class: 'shot-note', text: shot.notes }) : null,
     actions,
     links.length ? el('div', { class: 'nav-links' }, ...links) : null);
 }
@@ -276,7 +345,7 @@ function renderMap() {
   if (!ensureMap()) return;
   fieldMap.render(visibleShots(), shotStatus, state.selectedId);
   $('mapEmpty').hidden = fieldMap.hasPins() || !!state.placing;
-  if (!fieldMap.fitted && fieldMap.hasPins()) fieldMap.fitAll(state.centres.get(state.currentId));
+  if (state.tab === 'video' && !fieldMap.fitted && fieldMap.hasPins()) fieldMap.fitAll(state.centres.get(state.currentId));
 }
 
 function popupFor(shot) {
@@ -288,9 +357,9 @@ function popupFor(shot) {
     : button('✓ Done', () => { setStatus(shot.id, 'completed'); refreshPopup(shot.id); }, { class: 'primary' });
   return el('div', {},
     el('div', { class: 'pop-title', text: `${shot.display_order}. ${shot.location_name}` }),
-    el('div', { class: 'pop-sub', text: [shot.category, STATUS_LABEL[status]].filter(Boolean).join(' · ') }),
+    el('div', { class: 'pop-sub', text: [shot.category, STATUS_LABEL[status], shot.added_in_field ? 'Added in field' : null].filter(Boolean).join(' · ') }),
     desc ? el('p', { class: 'pop-desc', text: desc }) : null,
-    shot.location_source === 'geocoded' ? el('p', { class: 'pop-sub', text: 'Pin found from the address — check it’s the right spot.' }) : null,
+    shot.location_source === 'geocoded' && !shot.added_in_field ? el('p', { class: 'pop-sub', text: 'Pin found from the address — check it’s the right spot.' }) : null,
     el('div', { class: 'pop-actions' },
       toggle,
       urls ? extLink(urls.google, 'Navigate') : null,
@@ -312,6 +381,7 @@ function selectShot(id, { popup = false } = {}) {
 }
 
 function revealMap() {
+  if (state.tab !== 'video') setTab('video');
   if ($('mapBody').hidden) applyMapHidden(false);
   if (!$('mapSection').classList.contains('full')) $('mapSection').scrollIntoView({ behavior: 'smooth', block: 'start' });
 }
@@ -331,6 +401,7 @@ function showOnMap(id) {
 function showInList(id) {
   fieldMap?.closePopup();
   if (fieldMap && $('mapSection').classList.contains('full')) setFull(false);
+  if (state.tab !== 'video') setTab('video');
   if (!visibleShots().some(s => s.id === id)) state.filter = 'all';
   state.selectedId = id;
   renderProject();
@@ -453,7 +524,8 @@ async function placeAtMyLocation() {
 
 // ---------- Address lookup ----------
 function lookupTargets(project, includeAttempted) {
-  return state.shots.filter(s => !isPlaced(s) && (includeAttempted || !s.geocode_attempted_at) && buildQueries(s, project.suburb).length > 0);
+  // Field-added shots are never auto-looked-up: the photographer chose (or skipped) their location.
+  return state.shots.filter(s => !s.added_in_field && !isPlaced(s) && (includeAttempted || !s.geocode_attempted_at) && buildQueries(s, project.suburb).length > 0);
 }
 
 function renderGeo() {
@@ -462,7 +534,7 @@ function renderGeo() {
   $('geoStatus').hidden = !running;
   if (running) $('geoStatus').textContent = `Finding locations ${g.done}/${g.total}…`;
   const project = currentProject();
-  $('findBtn').hidden = !geocoder || running || !project || lookupTargets(project, true).length === 0;
+  $('findBtn').hidden = !geocoder || running || !project || state.tab !== 'video' || lookupTargets(project, true).length === 0;
 }
 
 function stopLookup() {
@@ -480,7 +552,6 @@ async function runLookup({ manual = false } = {}) {
   }
   const targets = lookupTargets(project, manual);
   if (!targets.length) { if (manual) toast('Nothing left to look up — place the remaining pins by hand.'); return; }
-
   const ctrl = new AbortController();
   let finished;
   state.geo = { running: true, projectId: project.id, ctrl, done: 0, total: targets.length, found: 0, promise: new Promise(r => { finished = r; }) };
@@ -490,7 +561,7 @@ async function runLookup({ manual = false } = {}) {
     if (centre === undefined) {
       centre = await geocoder.locateSuburb(project.suburb, ctrl.signal);
       state.centres.set(project.id, centre);
-      if (centre && fieldMap && !fieldMap.hasPins()) fieldMap.fitAll(centre);
+      if (centre && fieldMap && !fieldMap.hasPins() && state.tab === 'video') fieldMap.fitAll(centre);
     }
     for (const shot of targets) {
       if (ctrl.signal.aborted) break;
@@ -521,7 +592,7 @@ async function runLookup({ manual = false } = {}) {
     if (state.geo.ctrl === ctrl) state.geo.running = false;
     finished();
     if (state.currentId === project.id) {
-      if (fieldMap && !fieldMap.fitted && fieldMap.hasPins()) fieldMap.fitAll(state.centres.get(project.id));
+      if (fieldMap && !fieldMap.fitted && fieldMap.hasPins() && state.tab === 'video') fieldMap.fitAll(state.centres.get(project.id));
       renderProject();
     }
   }
@@ -531,10 +602,9 @@ async function runLookup({ manual = false } = {}) {
 function setStatus(shotId, status) {
   const shot = findShot(shotId);
   if (!shot || shotStatus(shot) === status) return;
-  if (!navigator.onLine) { toast('You’re offline. Changes can’t be saved until the signal returns.'); return; }
+  if (!navigator.onLine) { toast(OFFLINE_MSG); return; }
   state.optimistic.set(shotId, status);
   renderProject();
-
   const prior = state.queues.get(shotId) || Promise.resolve();
   const job = prior.then(() => saveStatus(shotId, status));
   state.queues.set(shotId, job);
@@ -575,14 +645,421 @@ function replaceShot(row) {
   if (i >= 0) state.shots[i] = row;
 }
 
+// ---------- Add a shot ----------
+function sectionsInProject() {
+  const seen = [];
+  for (const s of state.shots) if (s.category && !seen.includes(s.category)) seen.push(s.category);
+  return seen;
+}
+
+async function centreFor(project) {
+  const known = state.centres.get(project.id);
+  if (known) return known;
+  const placed = state.shots.filter(s => isPlaced(s) && !s.added_in_field);
+  if (placed.length) {
+    return {
+      lat: placed.reduce((n, s) => n + s.latitude, 0) / placed.length,
+      lng: placed.reduce((n, s) => n + s.longitude, 0) / placed.length,
+    };
+  }
+  if (!geocoder) return null;
+  const centre = await geocoder.locateSuburb(project.suburb);
+  state.centres.set(project.id, centre);
+  return centre;
+}
+
+function openAdd() {
+  const project = currentProject();
+  if (!project) return;
+  if (!navigator.onLine) { toast(OFFLINE_MSG); return; }
+  if (state.placing) endPlacing();
+  if ($('mapSection').classList.contains('full')) setFull(false);
+  fieldMap?.closePopup();
+  openDrawer(false);
+  const a = state.add;
+  Object.assign(a, { open: true, loc: null, results: [], saving: false, centre: null, returnFocus: document.activeElement });
+  $('addForm').reset();
+  $('addSection').replaceChildren(
+    el('option', { value: '', text: 'No section' }),
+    ...sectionsInProject().map(c => el('option', { value: c, text: c })));
+  $('addMsg').textContent = '';
+  $('addSearchMsg').textContent = '';
+  $('addResults').replaceChildren();
+  $('addSearchWrap').hidden = !geocoder;
+  $('addSave').disabled = false;
+  $('addNoLoc').disabled = false;
+  renderAddLoc();
+  $('addSheet').hidden = false;
+  $('sheetBackdrop').hidden = false;
+  document.body.classList.add('sheet-open');
+  setTimeout(() => $('addName').focus(), 60);
+  centreFor(project).then(c => { if (state.add.open) state.add.centre = c; }).catch(() => {});
+}
+
+function closeAdd() {
+  const a = state.add;
+  if (!a.open) return;
+  clearTimeout(a.timer);
+  a.ctrl?.abort();
+  a.open = false;
+  $('addSheet').hidden = true;
+  $('sheetBackdrop').hidden = true;
+  document.body.classList.remove('sheet-open');
+  if (a.returnFocus && document.contains(a.returnFocus)) a.returnFocus.focus();
+}
+
+function renderAddLoc() {
+  const loc = state.add.loc;
+  $('addLocChosen').hidden = !loc;
+  $('addLocPick').hidden = !!loc;
+  if (loc) {
+    $('addLocText').textContent = loc.source === 'device_gps'
+      ? `📍 Your current location${loc.accuracy ? ` (±${Math.round(loc.accuracy)} m)` : ''}`
+      : `📍 ${loc.label}`;
+  }
+  $('addSave').textContent = loc || !fieldMap ? 'Save shot' : 'Save & place on map';
+  $('addNoLoc').hidden = !!loc || !fieldMap;
+}
+
+function onSearchInput() {
+  const a = state.add;
+  clearTimeout(a.timer);
+  a.ctrl?.abort();
+  const text = $('addSearch').value.trim();
+  if (text.length < 3) {
+    a.results = [];
+    $('addResults').replaceChildren();
+    $('addSearchMsg').textContent = text ? 'Keep typing…' : '';
+    return;
+  }
+  $('addSearchMsg').textContent = 'Searching…';
+  a.timer = setTimeout(() => runSearch(text), SEARCH_DELAY_MS);
+}
+
+async function runSearch(text) {
+  const a = state.add;
+  if (!geocoder || !a.open) return;
+  const ctrl = new AbortController();
+  a.ctrl = ctrl;
+  try {
+    const centre = a.centre;
+    const results = await geocoder.suggest(text, centre, ctrl.signal);
+    if (ctrl.signal.aborted || !a.open) return;
+    a.results = results;
+    $('addResults').replaceChildren(...results.map((r, i) => {
+      const dist = centre ? distanceKm(centre, r) : null;
+      const where = dist === null ? '' : dist < 1 ? 'under 1 km away' : `${Math.round(dist)} km away`;
+      const b = button('', () => chooseResult(i), { class: 'result' });
+      b.append(el('strong', { text: r.label }), el('span', { text: [r.sub, where].filter(Boolean).join(' · ') }));
+      return el('li', {}, b);
+    }));
+    $('addSearchMsg').textContent = results.length ? '' : 'No matches. Try another name, or save and place it on the map.';
+  } catch (err) {
+    if (err instanceof GeoError && err.kind === 'aborted') return;
+    if (a.open) $('addSearchMsg').textContent = `${err.message}.`;
+  }
+}
+
+function chooseResult(i) {
+  const r = state.add.results[i];
+  if (!r) return;
+  state.add.loc = { lat: r.lat, lng: r.lng, label: r.address || r.label, address: r.address || null, source: 'geocoded' };
+  if (!$('addName').value.trim()) $('addName').value = r.label;
+  renderAddLoc();
+  $('addLocClear').focus();
+}
+
+async function addUseGps() {
+  const b = $('addUseGps');
+  b.disabled = true;
+  $('addMsg').textContent = '';
+  try {
+    const pos = await new Promise((resolve, reject) => {
+      if (!('geolocation' in navigator)) { reject({ code: 0 }); return; }
+      navigator.geolocation.getCurrentPosition(resolve, reject, { enableHighAccuracy: true, timeout: 20000, maximumAge: 10000 });
+    });
+    if (!state.add.open) return;
+    state.add.loc = { lat: pos.coords.latitude, lng: pos.coords.longitude, accuracy: pos.coords.accuracy, address: null, source: 'device_gps' };
+    renderAddLoc();
+    $('addLocClear').focus();
+  } catch (err) {
+    $('addMsg').textContent = err && err.code === 1
+      ? 'Location permission is off. Allow it in your browser or phone settings.'
+      : 'Couldn’t get your location. Try again, or search instead.';
+  } finally {
+    b.disabled = false;
+  }
+}
+
+async function saveAdd({ placeAfter }) {
+  const a = state.add;
+  const project = currentProject();
+  if (!project || a.saving) return;
+  const name = $('addName').value.trim();
+  if (!name) { $('addMsg').textContent = 'Give the shot a name.'; $('addName').focus(); return; }
+  if (!navigator.onLine) { $('addMsg').textContent = OFFLINE_MSG; return; }
+  const loc = a.loc;
+  const lat = loc ? Math.round(loc.lat * 1e6) / 1e6 : null;
+  const lng = loc ? Math.round(loc.lng * 1e6) / 1e6 : null;
+  if (loc && !validLatLng(lat, lng)) { $('addMsg').textContent = 'That location isn’t valid. Choose it again.'; return; }
+  a.saving = true;
+  $('addSave').disabled = true;
+  $('addNoLoc').disabled = true;
+  $('addMsg').textContent = '';
+  state.inFlight++; renderSync();
+  try {
+    const res = await sb.rpc('add_field_shot', {
+      p_project_id: project.id,
+      p_location_name: name,
+      p_category: $('addSection').value || null,
+      p_shot_description: $('addDesc').value.trim() || null,
+      p_notes: null,
+      p_address: loc ? loc.address : null,
+      p_latitude: lat,
+      p_longitude: lng,
+      p_location_source: loc ? loc.source : null,
+    });
+    const row = Array.isArray(res) ? res[0] : res;
+    if (!row || !row.id) throw new Error('The shot may not have saved. Tap sync to check.');
+    if (state.currentId === project.id && !findShot(row.id)) {
+      state.shots.push(row);
+      state.shots.sort((x, y) => x.display_order - y.display_order);
+    }
+    state.syncError = false;
+    state.lastSync = new Date();
+    closeAdd();
+    state.filter = 'all';
+    if (state.currentId !== project.id) return;
+    if (isPlaced(row) && fieldMap) {
+      showOnMap(row.id);
+      toast(`Shot ${row.display_order} added.`);
+    } else if (placeAfter && fieldMap) {
+      startPlacing(row.id);
+      toast(`Shot ${row.display_order} added. Tap the map where it is, then save the pin.`);
+    } else {
+      showInList(row.id);
+      toast(`Shot ${row.display_order} added without a location.`);
+    }
+  } catch (err) {
+    if (!(await handleAuthError(err))) $('addMsg').textContent = `Not saved: ${err.message}`;
+  } finally {
+    a.saving = false;
+    $('addSave').disabled = false;
+    $('addNoLoc').disabled = false;
+    state.inFlight--;
+    renderSync();
+  }
+}
+
+async function deleteShot(id) {
+  const shot = findShot(id);
+  if (!shot || !shot.added_in_field) return;
+  if (!navigator.onLine) { toast(OFFLINE_MSG); return; }
+  if (!confirm(`Delete shot ${shot.display_order}, “${shot.location_name}”? This can’t be undone.`)) return;
+  state.inFlight++; renderSync();
+  try {
+    const rows = await sb.remove('video_shots', `id=eq.${q(id)}&added_in_field=is.true`);
+    if (rows.length) {
+      state.shots = state.shots.filter(s => s.id !== id);
+      state.optimistic.delete(id);
+      if (state.selectedId === id) state.selectedId = null;
+      if (state.popupId === id) { state.popupId = null; fieldMap?.closePopup(); }
+      toast('Shot deleted.');
+    } else {
+      toast('That shot couldn’t be deleted. Tap sync and try again.');
+    }
+    state.syncError = false;
+    state.lastSync = new Date();
+  } catch (err) {
+    if (!(await handleAuthError(err))) toast(`Not deleted: ${err.message}`);
+    state.syncError = true;
+  } finally {
+    state.inFlight--;
+    renderProject();
+    renderSync();
+  }
+}
+
+// ---------- Photo checklist ----------
+function photoView(row) {
+  const pending = state.photoPending.get(row.id);
+  return pending ? { ...row, ...pending } : row;
+}
+
+const hasTarget = v => v.required_qty !== null && v.required_qty !== undefined;
+
+/** Done = marked N/A, or the target has been reached. Items with no target need one set first. */
+function photoDone(v) {
+  return !!v.not_applicable || (hasTarget(v) && (v.captured_qty || 0) >= v.required_qty);
+}
+
+function photoProgress() {
+  const views = state.photos.map(photoView);
+  return {
+    total: views.length,
+    done: views.filter(photoDone).length,
+    images: views.reduce((n, v) => n + (v.not_applicable ? 0 : (v.captured_qty || 0)), 0),
+  };
+}
+
+function renderPhotos() {
+  const list = $('photoList');
+  const focusKey = document.activeElement && list.contains(document.activeElement) ? document.activeElement.dataset.focusKey : null;
+  const typed = state.editingTarget ? $(`target-${state.editingTarget}`)?.value : undefined;
+  if (!state.photos.length) {
+    list.replaceChildren(el('li', { class: 'muted center', text: 'There’s no photo checklist for this project.' }));
+    return;
+  }
+  list.replaceChildren(...state.photos.map(renderPhoto));
+  if (typed !== undefined && state.editingTarget) {
+    const input = $(`target-${state.editingTarget}`);
+    if (input) input.value = typed;
+  }
+  if (focusKey) list.querySelector(`[data-focus-key="${focusKey}"]`)?.focus();
+}
+
+function renderPhoto(row, i) {
+  const v = photoView(row);
+  const name = v.category_name;
+  const qty = v.captured_qty || 0;
+  const target = hasTarget(v);
+  const done = photoDone(v);
+  const st = v.not_applicable ? 'na' : done ? 'done' : 'open';
+  const label = v.not_applicable ? 'N/A'
+    : done ? `Done · ${qty} of ${v.required_qty}`
+    : target ? `${qty} of ${v.required_qty}`
+    : `${plural(qty, 'image')} taken · set a target to finish`;
+
+  const counter = el('div', { class: 'counter', role: 'group', 'aria-label': `Images for ${name}` },
+    button('−', () => changePhoto(row.id, { captured_qty: Math.max(0, qty - 1) }),
+      { class: 'step', 'aria-label': `One fewer image for ${name}`, disabled: v.not_applicable || qty <= 0, dataset: { focusKey: `${row.id}:minus` } }),
+    el('output', { class: 'count', text: target ? `${qty} / ${v.required_qty}` : String(qty) }),
+    button('+', () => changePhoto(row.id, { captured_qty: Math.min(999, qty + 1) }),
+      { class: 'step', 'aria-label': `One more image for ${name}`, disabled: v.not_applicable || qty >= 999, dataset: { focusKey: `${row.id}:plus` } }));
+
+  let tools;
+  if (state.editingTarget === row.id) {
+    const input = el('input', {
+      type: 'number', inputmode: 'numeric', min: '0', max: '99', step: '1', class: 'target-input',
+      id: `target-${row.id}`, value: target ? String(v.required_qty) : '', dataset: { focusKey: `${row.id}:target` },
+    });
+    input.addEventListener('keydown', e => {
+      if (e.key === 'Enter') { e.preventDefault(); saveTarget(row.id, input.value); }
+      if (e.key === 'Escape') { e.stopPropagation(); cancelTarget(); }
+    });
+    tools = el('div', { class: 'photo-tools' },
+      el('label', { for: input.id, class: 'target-label', text: 'Target' }),
+      input,
+      button('Save', () => saveTarget(row.id, input.value), { class: 'tool primary' }),
+      button('Cancel', cancelTarget, { class: 'tool' }));
+  } else {
+    tools = el('div', { class: 'photo-tools' },
+      button(target ? `Target: ${v.required_qty}` : 'Set target', () => {
+        state.editingTarget = row.id;
+        renderPhotos();
+        $(`target-${row.id}`)?.focus();
+      }, { class: 'tool', disabled: v.not_applicable, dataset: { focusKey: `${row.id}:edit` } }),
+      button(v.not_applicable ? 'Undo N/A' : 'N/A', () => changePhoto(row.id, { not_applicable: !v.not_applicable }, { immediate: true }),
+        { class: 'tool', 'aria-pressed': String(!!v.not_applicable), dataset: { focusKey: `${row.id}:na` } }));
+  }
+
+  return el('li', { class: 'photo', dataset: { state: st } },
+    el('div', { class: 'shot-top' },
+      el('span', { class: 'num', 'aria-hidden': 'true', text: String(i + 1) }),
+      el('div', {},
+        el('div', { class: 'shot-title', text: name }),
+        v.capture_instructions ? el('div', { class: 'shot-sub', text: v.capture_instructions }) : null,
+        el('div', { class: `status-label ${st}`, text: label }))),
+    el('div', { class: 'photo-controls' }, counter, tools));
+}
+
+function cancelTarget() {
+  const id = state.editingTarget;
+  state.editingTarget = null;
+  renderPhotos();
+  if (id) $('photoList').querySelector(`[data-focus-key="${id}:edit"]`)?.focus();
+}
+
+function saveTarget(id, raw) {
+  const text = String(raw ?? '').trim();
+  const n = text === '' ? null : Number(text);
+  if (n !== null && (!Number.isInteger(n) || n < 0 || n > 99)) { toast('Enter a whole number from 0 to 99, or leave it blank.'); return; }
+  state.editingTarget = null;
+  changePhoto(id, { required_qty: n }, { immediate: true });
+  $('photoList').querySelector(`[data-focus-key="${id}:edit"]`)?.focus();
+}
+
+function changePhoto(id, patch, { immediate = false } = {}) {
+  if (!findPhoto(id)) return;
+  if (!navigator.onLine) { toast(OFFLINE_MSG); return; }
+  state.photoPending.set(id, { ...(state.photoPending.get(id) || {}), ...patch });
+  renderProject();
+  clearTimeout(state.photoTimers.get(id));
+  state.photoTimers.set(id, setTimeout(() => queuePhotoSave(id), immediate ? 0 : PHOTO_SAVE_DELAY_MS));
+}
+
+function queuePhotoSave(id, rowHint) {
+  clearTimeout(state.photoTimers.get(id));
+  state.photoTimers.delete(id);
+  const prior = state.photoQueues.get(id) || Promise.resolve();
+  const job = prior.then(() => savePhoto(id, rowHint));
+  state.photoQueues.set(id, job);
+  job.finally(() => { if (state.photoQueues.get(id) === job) state.photoQueues.delete(id); });
+}
+
+/** Save anything waiting on a timer now (leaving a project, or the app going to the background). */
+function flushPhotoSaves() {
+  for (const id of [...state.photoTimers.keys()]) queuePhotoSave(id, findPhoto(id));
+}
+
+async function savePhoto(id, rowHint) {
+  const pending = state.photoPending.get(id);
+  const row = findPhoto(id) || rowHint;
+  if (!pending || !row) return;
+  const values = { ...pending, is_complete: photoDone({ ...row, ...pending }) };
+  state.inFlight++; renderSync();
+  try {
+    // Only applies if nobody changed this item since this device loaded it.
+    const rows = await sb.update('photo_shots', `id=eq.${q(id)}&updated_at=eq.${q(row.updated_at)}`, values);
+    if (rows.length) {
+      replacePhoto(rows[0]);
+      if (state.photoPending.get(id) === pending) state.photoPending.delete(id);
+    } else {
+      const [fresh] = await sb.select('photo_shots', `select=*&id=eq.${q(id)}`);
+      if (fresh) replacePhoto(fresh);
+      if (state.photoPending.get(id) === pending) state.photoPending.delete(id);
+      toast('This item was changed on another device. Showing the latest — tap again if needed.');
+    }
+    state.syncError = false;
+    state.lastSync = new Date();
+  } catch (err) {
+    if (state.photoPending.get(id) === pending) state.photoPending.delete(id);
+    if (!(await handleAuthError(err))) toast(`Not saved: ${err.message}`);
+    state.syncError = true;
+  } finally {
+    state.inFlight--;
+    renderProject();
+    renderSync();
+  }
+}
+
+function replacePhoto(row) {
+  const i = state.photos.findIndex(p => p.id === row.id);
+  if (i >= 0) state.photos[i] = row;
+}
+
 // ---------- Loading ----------
 async function loadProjects() {
   state.projects = await sb.select('projects',
-    'select=id,suburb,project_name,status,created_at,video_shots(status)&status=in.(active,completed)&order=created_at.desc');
+    'select=id,suburb,project_name,status,created_at,video_shots(status),photo_shots(is_complete,not_applicable)&status=in.(active,completed)&order=created_at.desc');
 }
 
 async function loadShots(projectId) {
   return sb.select('video_shots', `select=*&project_id=eq.${q(projectId)}&order=display_order.asc`);
+}
+
+async function loadPhotos(projectId) {
+  return sb.select('photo_shots', `select=*&project_id=eq.${q(projectId)}&order=display_order.asc`);
 }
 
 function pickProject() {
@@ -594,10 +1071,14 @@ function pickProject() {
 
 function switchedProject() {
   stopLookup();
+  flushPhotoSaves();
+  closeAdd();
   if (state.placing) endPlacing();
   state.filter = 'all';
   state.selectedId = null;
   state.popupId = null;
+  state.editingTarget = null;
+  state.photos = [];
   if (fieldMap) { fieldMap.closePopup(); fieldMap.render([], shotStatus, null); fieldMap.fitted = false; }
 }
 
@@ -613,11 +1094,13 @@ async function refresh({ quiet = false } = {}) {
     if (id) {
       localStorage.setItem(LAST_PROJECT_KEY, id);
       if (location.hash !== `#/project/${id}`) history.replaceState(null, '', `#/project/${id}`);
-      const rows = await loadShots(id);
+      const [rows, photos] = await Promise.all([loadShots(id), loadPhotos(id)]);
       if (state.currentId === id && !state.placing) state.shots = rows;
+      if (state.currentId === id) state.photos = photos;
       loadedId = id;
     } else {
       state.shots = [];
+      state.photos = [];
     }
     state.syncError = false;
     state.lastSync = new Date();
@@ -629,7 +1112,7 @@ async function refresh({ quiet = false } = {}) {
     state.inFlight = Math.max(0, state.inFlight - 1);
     renderProject();
     renderSync();
-    if (fieldMap && !fieldMap.fitted) fieldMap.fitAll(state.centres.get(state.currentId));
+    if (fieldMap && !fieldMap.fitted && state.tab === 'video') fieldMap.fitAll(state.centres.get(state.currentId));
   }
   if (loadedId && loadedId === state.currentId) runLookup();
 }
@@ -665,8 +1148,9 @@ function bindEvents() {
     fieldMap?.stopLocating();
     await sb.signOut();
     localStorage.removeItem(LAST_PROJECT_KEY);
-    Object.assign(state, { projects: [], currentId: null, shots: [], lastSync: null });
+    Object.assign(state, { projects: [], currentId: null, shots: [], photos: [], lastSync: null });
     state.optimistic.clear();
+    state.photoPending.clear();
     state.centres.clear();
     openDrawer(false);
     show('signin');
@@ -677,18 +1161,30 @@ function bindEvents() {
   $('backdrop').addEventListener('click', () => openDrawer(false));
   document.addEventListener('keydown', e => {
     if (e.key !== 'Escape') return;
+    if (state.add.open) { closeAdd(); return; }
     openDrawer(false);
     if ($('mapSection').classList.contains('full')) setFull(false);
   });
 
-  $('syncBtn').addEventListener('click', () => refresh());
+  $('syncBtn').addEventListener('click', () => { flushPhotoSaves(); refresh(); });
   $('emptyRefresh').addEventListener('click', () => refresh());
-
   $('filters').addEventListener('click', e => {
     const b = e.target.closest('button[data-filter]');
     if (!b) return;
     state.filter = b.dataset.filter;
     renderProject();
+  });
+
+  // Tabs (click, or left/right arrow keys)
+  $('tabs').addEventListener('click', e => {
+    const b = e.target.closest('button[data-tab]');
+    if (b) setTab(b.dataset.tab);
+  });
+  $('tabs').addEventListener('keydown', e => {
+    if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
+    e.preventDefault();
+    setTab(state.tab === 'video' ? 'photos' : 'video');
+    $(state.tab === 'video' ? 'tabVideo' : 'tabPhotos').focus();
   });
 
   // Map controls
@@ -710,6 +1206,27 @@ function bindEvents() {
   $('placeCancel').addEventListener('click', endPlacing);
   $('findBtn').addEventListener('click', () => runLookup({ manual: true }));
 
+  // Add a shot
+  $('addShotBtn').addEventListener('click', openAdd);
+  $('addClose').addEventListener('click', closeAdd);
+  $('sheetBackdrop').addEventListener('click', closeAdd);
+  $('addForm').addEventListener('submit', e => { e.preventDefault(); saveAdd({ placeAfter: true }); });
+  $('addNoLoc').addEventListener('click', () => saveAdd({ placeAfter: false }));
+  $('addSearch').addEventListener('input', onSearchInput);
+  $('addSearch').addEventListener('keydown', e => {
+    if (e.key !== 'Enter') return;
+    e.preventDefault(); // Enter in the search box searches; it doesn't save the form
+    clearTimeout(state.add.timer);
+    const text = $('addSearch').value.trim();
+    if (text.length >= 3) runSearch(text);
+  });
+  $('addUseGps').addEventListener('click', addUseGps);
+  $('addLocClear').addEventListener('click', () => {
+    state.add.loc = null;
+    renderAddLoc();
+    (geocoder ? $('addSearch') : $('addUseGps')).focus();
+  });
+
   window.addEventListener('hashchange', async () => {
     const id = (location.hash.match(/^#\/project\/([^/?#]+)/) || [])[1];
     if (!id || decodeURIComponent(id) === state.currentId) return;
@@ -723,15 +1240,16 @@ function bindEvents() {
 
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState !== 'visible') {
-      fieldMap?.stopLocating(); // save battery while the app is in the background
+      flushPhotoSaves();          // don't leave counts waiting on a timer the phone may freeze
+      fieldMap?.stopLocating();   // save battery while the app is in the background
       $('mapLocate').setAttribute('aria-pressed', 'false');
       return;
     }
-    if ($('mainView').hidden || state.inFlight > 0 || state.placing) return;
+    if ($('mainView').hidden || state.inFlight > 0 || state.placing || state.add.open) return;
     if (Date.now() - state.lastRefreshAt < MIN_FOCUS_REFRESH_MS) return;
     refresh({ quiet: true });
   });
-  window.addEventListener('online', () => { renderSync(); if (!$('mainView').hidden) refresh({ quiet: true }); });
+  window.addEventListener('online', () => { renderSync(); if (!$('mainView').hidden && !state.add.open) refresh({ quiet: true }); });
   window.addEventListener('offline', renderSync);
   window.addEventListener('resize', () => fieldMap?.invalidate());
 }
@@ -741,7 +1259,7 @@ function registerServiceWorker() {
   const hadController = !!navigator.serviceWorker.controller;
   let reloaded = false;
   navigator.serviceWorker.addEventListener('controllerchange', () => {
-    if (!hadController || reloaded || state.inFlight > 0 || state.placing) return;
+    if (!hadController || reloaded || state.inFlight > 0 || state.placing || state.add.open || state.photoTimers.size) return;
     reloaded = true;
     location.reload();
   });
