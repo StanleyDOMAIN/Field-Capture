@@ -3,7 +3,7 @@
 // lookups, navigation links), so project data and tokens are never cached here,
 // and map tiles follow the tile server's own caching rules.
 // Bump VERSION on every deploy so phones pick up the new version automatically.
-const VERSION = 'nfc-shell-v5.3.0';
+const VERSION = 'nfc-shell-v5.3.1';
 const SHELL = [
   './',
   './index.html',
