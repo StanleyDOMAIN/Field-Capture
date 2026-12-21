@@ -20,7 +20,8 @@ function friendly(status, code, fallback) {
   if (status === 400 && code === 'email_not_confirmed') return 'This account has not been confirmed yet.';
   if (status === 401 || status === 403 || code === '42501') return 'You do not have access to this item, or your session has expired.';
   if (status === 409 || code === '23505') return 'This item already exists.';
-  if (code === '23514' || code === '22023') return 'Some data was invalid and was not saved.';
+  if (code === '23514' || code === '22023' || code === '22P02') return 'Some data was invalid and was not saved.';
+  if (code === '42703') return 'The database needs an update (run the latest SQL file).';
   if (status === 429) return 'Too many requests. Wait a moment and try again.';
   if (status >= 500) return 'The server had a problem. Try again shortly.';
   return fallback || 'Something went wrong. Try again.';
@@ -79,7 +80,6 @@ export function createClient({ url, key, storage, fetchImpl }) {
           await saveSession(next);
           return next;
         } catch (err) {
-          // Only discard the session when the server rejected the token, not when offline.
           if (err.status === 400 || err.status === 401 || err.status === 403) await saveSession(null);
           throw err;
         } finally {
@@ -96,7 +96,7 @@ export function createClient({ url, key, storage, fetchImpl }) {
     const now = Math.floor(Date.now() / 1000);
     if (session.expires_at - REFRESH_MARGIN_SECONDS > now) return session;
     try { return await refresh(session); } catch (err) {
-      if (err.status === 0) return session; // offline: keep the session
+      if (err.status === 0) return session;
       return null;
     }
   }
@@ -108,7 +108,7 @@ export function createClient({ url, key, storage, fetchImpl }) {
       return await raw(path, { ...opts, token: session.access_token });
     } catch (err) {
       if (err.status !== 401) throw err;
-      const next = await refresh(session); // token revoked or clock skew: one retry
+      const next = await refresh(session);
       return raw(path, { ...opts, token: next.access_token });
     }
   }

@@ -7,11 +7,13 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-title" content="Field Capture">
-<meta name="referrer" content="no-referrer">
+<!-- Map tile servers require the site origin to be sent; navigation links use rel="noreferrer". -->
+<meta name="referrer" content="strict-origin-when-cross-origin">
 <title>Field Capture</title>
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" href="icons/icon-192.png">
 <link rel="apple-touch-icon" href="icons/icon-180.png">
+<link rel="stylesheet" href="vendor/leaflet/leaflet.css">
 <link rel="stylesheet" href="css/app.css">
 </head>
 <body>
@@ -78,9 +80,43 @@
           <div id="projName" class="muted"></div>
           <div class="progress-row">
             <span id="videoCount" class="big-count"></span>
-            <span id="unplacedChip" class="chip warn" hidden></span>
           </div>
           <div class="bar" role="progressbar" aria-label="Video capture progress" aria-valuemin="0" id="videoBar"><span></span></div>
+          <div class="progress-row">
+            <span id="unplacedChip" class="chip warn" hidden></span>
+            <span id="geoStatus" class="chip info" role="status" aria-live="polite" hidden></span>
+            <button id="findBtn" class="chip-btn" type="button" hidden>Find locations</button>
+          </div>
+        </section>
+
+        <section id="mapSection" class="map-section" aria-label="Map of video shot locations">
+          <div class="map-bar">
+            <h2 class="section-title">Map</h2>
+            <button id="mapToggle" class="chip-btn" type="button" aria-expanded="true" aria-controls="mapBody">Hide map</button>
+          </div>
+          <div id="mapBody" class="map-body">
+            <div id="map" class="map" role="application" aria-label="Interactive map"></div>
+            <div class="map-tools" role="group" aria-label="Map tools">
+              <button id="mapFull" class="map-tool" type="button" aria-label="Full screen map">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg>
+              </button>
+              <button id="mapLocate" class="map-tool" type="button" aria-label="Show my location">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3"/></svg>
+              </button>
+              <button id="mapFit" class="map-tool" type="button" aria-label="Show all pins">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 21s-6-5.3-6-10a6 6 0 0 1 12 0c0 4.7-6 10-6 10z"/><circle cx="12" cy="11" r="2"/></svg>
+              </button>
+            </div>
+            <div id="mapEmpty" class="map-empty" hidden>No pins to show yet. Use <strong>Place on map</strong> on a shot below.</div>
+            <div id="placeBar" class="place-bar" role="region" aria-live="polite" hidden>
+              <div id="placeText" class="place-text"></div>
+              <div class="place-actions">
+                <button id="placeSave" class="btn primary" type="button" disabled>Save pin</button>
+                <button id="placeHere" class="btn ghost-dark" type="button">Use my location</button>
+                <button id="placeCancel" class="btn ghost-dark" type="button">Cancel</button>
+              </div>
+            </div>
+          </div>
         </section>
 
         <div class="filters" role="group" aria-label="Filter video shots" id="filters">
@@ -100,6 +136,7 @@
 
   <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
 </div>
+<script src="vendor/leaflet/leaflet.js"></script>
 <script type="module" src="js/app.js"></script>
 </body>
 </html>
