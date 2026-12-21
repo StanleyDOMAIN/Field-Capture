@@ -14,4 +14,4 @@ export const MAP_ATTRIBUTION = '&copy; <a href="https://www.openstreetmap.org/co
 // Address -> GPS lookup (Geoapify, free plan, commercial use allowed with attribution).
 // Paste your Geoapify API key between the quotes. Leave it empty to turn lookups off
 // (the map still works; pins can be placed by hand).
-export const GEOAPIFY_KEY = '';
+export const GEOAPIFY_KEY = '094b1e86bb3a40aeabcd580048021961';
