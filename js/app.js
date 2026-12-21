@@ -12,10 +12,11 @@ import { createGeocoder, buildQueries, validLatLng, distanceKm, GeoError } from 
 // Map: every shot with coordinates gets a numbered pin. Shots without
 // coordinates are looked up once from their WE address (Geoapify), and the
 // result is saved to Supabase so no device repeats the lookup. Anything that
-// can't be found confidently stays "Location not placed" and can be pinned by hand.
+// can't be found confidently stays "Not placed" and can be pinned by hand.
 //
 // v5.2: photographers can add their own video shots (search, GPS or map pin),
 // and each project has a Photos tab with the photo carousel checklist.
+// v5.3: consumer-grade interface. Same data, same behaviour.
 
 const $ = id => document.getElementById(id);
 const LAST_PROJECT_KEY = 'nfc.lastProject';
@@ -24,9 +25,42 @@ const TAB_KEY = 'nfc.tab';
 const MIN_FOCUS_REFRESH_MS = 15000;
 const PHOTO_SAVE_DELAY_MS = 700;   // batches quick +/+/+ taps into one save
 const SEARCH_DELAY_MS = 450;       // waits for a pause in typing before searching
+const POP_MS = 450;                // "just completed" animation length
+const RING_C = 2 * Math.PI * 19;   // circumference of the progress ring
+const MINI_C = 2 * Math.PI * 15;
 const STATUS_LABEL = { outstanding: 'To do', completed: 'Done', skipped: 'Skipped' };
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const OFFLINE_MSG = 'You’re offline. Changes can’t be saved until the signal returns.';
+
+// Icon set (static strings only — never mixed with user or scraped text).
+const ICONS = {
+  check: '<path d="M5 12.5l4.5 4.5L19 7.5"/>',
+  plus: '<path d="M12 5v14M5 12h14"/>',
+  close: '<path d="M6 6l12 12M18 6L6 18"/>',
+  pin: '<path d="M12 21s-6.5-5.6-6.5-11A6.5 6.5 0 0 1 18.5 10c0 5.4-6.5 11-6.5 11z"/><circle cx="12" cy="10" r="2.3"/>',
+  pinPlus: '<path d="M12 21s-6.5-5.6-6.5-11A6.5 6.5 0 0 1 18.5 10c0 5.4-6.5 11-6.5 11z"/><path d="M12 7.5v5M9.5 10h5"/>',
+  navigate: '<path d="M4.5 11.2L19.5 4.5l-6.7 15-1.9-6.4z"/>',
+  more: '<circle class="fill" cx="5.5" cy="12" r="1.8"/><circle class="fill" cx="12" cy="12" r="1.8"/><circle class="fill" cx="18.5" cy="12" r="1.8"/>',
+  expand: '<path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/>',
+  collapse: '<path d="M9 4v5H4M15 4v5h5M9 20v-5H4M15 20v-5h5"/>',
+  skip: '<path d="M6 6.5l7.5 5.5L6 17.5zM17.5 6.5v11"/>',
+  undo: '<path d="M9 14L4.5 9.5 9 5M4.5 9.5H14a5.5 5.5 0 0 1 0 11h-3"/>',
+  trash: '<path d="M4.5 7h15M10 11v6M14 11v6M6.5 7l1 13h9l1-13M9.5 7V4.5h5V7"/>',
+  map: '<path d="M9 4.5L3.5 6.5v13l5.5-2 6 2 5.5-2v-13l-5.5 2-6-2zM9 4.5v13M15 6.5v13"/>',
+  list: '<path d="M9 6.5h11M9 12h11M9 17.5h11"/><circle class="fill" cx="4.8" cy="6.5" r="1.3"/><circle class="fill" cx="4.8" cy="12" r="1.3"/><circle class="fill" cx="4.8" cy="17.5" r="1.3"/>',
+  external: '<path d="M14 4.5h5.5V10M19.5 4.5l-8.5 8.5M17.5 13.5v6h-13v-13h6"/>',
+  pencil: '<path d="M4.5 19.5h4l10-10-4-4-10 10z"/>',
+  flag: '<path d="M5.5 21V4.5M5.5 4.5h11l-2.2 4 2.2 4h-11"/>',
+  approx: '<path d="M5 9.5c2.3-2 4.7-2 7 0s4.7 2 7 0M5 15c2.3-2 4.7-2 7 0s4.7 2 7 0"/>',
+  logout: '<path d="M14.5 4.5h4.5v15h-4.5M10 8l-4 4 4 4M6 12h10"/>',
+};
+function icon(name) {
+  const span = document.createElement('span');
+  span.className = 'icon';
+  span.setAttribute('aria-hidden', 'true');
+  span.innerHTML = `<svg viewBox="0 0 24 24">${ICONS[name] || ''}</svg>`;
+  return span;
+}
 
 const browserStore = {
   get: async k => { try { return JSON.parse(localStorage.getItem(k)); } catch (_) { return null; } },
@@ -35,6 +69,7 @@ const browserStore = {
 };
 
 const state = {
+  loaded: false,            // first load finished (controls the skeleton)
   projects: [],
   currentId: null,
   tab: localStorage.getItem(TAB_KEY) === 'photos' ? 'photos' : 'video',
@@ -46,6 +81,8 @@ const state = {
   photoTimers: new Map(),   // photoId -> save timer
   photoQueues: new Map(),   // photoId -> promise chain
   editingTarget: null,      // photoId whose target is being edited
+  prevDone: { shots: null, photos: null }, // for the "just completed" animation
+  popAt: new Map(),         // id -> time it was completed
   filter: 'all',
   inFlight: 0,
   lastSync: null,
@@ -57,6 +94,7 @@ const state = {
   centres: new Map(),       // projectId -> suburb centre {lat,lng} | null
   geo: { running: false, projectId: null, ctrl: null, done: 0, total: 0, found: 0 },
   add: { open: false, loc: null, results: [], ctrl: null, timer: null, saving: false, centre: null, returnFocus: null },
+  sheet: { open: false, returnFocus: null },
 };
 
 let sb = null;
@@ -84,13 +122,21 @@ function button(text, onClick, props = {}) {
   return b;
 }
 
+function iconButton(name, label, onClick, cls = 'tool-btn') {
+  const b = button('', onClick, { class: cls, 'aria-label': label, title: label });
+  b.append(icon(name));
+  return b;
+}
+
 let toastTimer = null;
 function toast(message) {
   const t = $('toast');
   t.textContent = message;
+  t.hidden = true;           // restart the entrance animation
+  void t.offsetWidth;
   t.hidden = false;
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => { t.hidden = true; }, 4500);
+  toastTimer = setTimeout(() => { t.hidden = true; }, 4200);
 }
 
 const shotStatus = shot => state.optimistic.get(shot.id) ?? shot.status;
@@ -99,6 +145,12 @@ const currentProject = () => state.projects.find(p => p.id === state.currentId) 
 const findShot = id => state.shots.find(s => s.id === id) || null;
 const findPhoto = id => state.photos.find(p => p.id === id) || null;
 const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
+const pctOf = (done, total) => (total ? Math.round(done / total * 100) : 0);
+
+function splitSuburb(suburb) {
+  const [place, ...rest] = String(suburb || '').split(',');
+  return { place: place.trim(), region: rest.join(',').trim() };
+}
 
 function navUrls(shot) {
   if (isPlaced(shot)) {
@@ -120,7 +172,110 @@ function navUrls(shot) {
   return null;
 }
 
-const extLink = (href, text, cls) => el('a', { href, target: '_blank', rel: 'noopener noreferrer', text, class: cls });
+/** "Just completed" pop: remembers when an item became done so re-renders continue the same animation. */
+function trackCompletions(kind, doneIds) {
+  const prev = state.prevDone[kind];
+  if (prev) for (const id of doneIds) if (!prev.has(id)) state.popAt.set(id, Date.now());
+  state.prevDone[kind] = doneIds;
+}
+function applyPop(node, id) {
+  const t = state.popAt.get(id);
+  if (!t) return node;
+  const elapsed = Date.now() - t;
+  if (elapsed > POP_MS) { state.popAt.delete(id); return node; }
+  node.classList.add('pop-anim');
+  node.style.animationDelay = `-${elapsed}ms`;
+  return node;
+}
+
+function ringSvg(pct, size = 36, r = 15) {
+  const c = 2 * Math.PI * r;
+  const off = (c * (1 - pct / 100)).toFixed(2);
+  return `<svg viewBox="0 0 ${size} ${size}"><circle class="ring-track" cx="${size / 2}" cy="${size / 2}" r="${r}"/>`
+    + `<circle class="ring-fill" cx="${size / 2}" cy="${size / 2}" r="${r}" style="stroke-dasharray:${c.toFixed(2)};stroke-dashoffset:${off}"/></svg>`;
+}
+
+// ---------- Action sheet (menus and confirmations) ----------
+function openActionSheet({ title = '', message = '', actions = [] }) {
+  const list = $('actionList');
+  list.replaceChildren(...actions.map(a => {
+    const cls = ['action-item', a.style].filter(Boolean).join(' ');
+    let node;
+    if (a.href) {
+      node = el('a', { class: cls, href: a.href, target: '_blank', rel: 'noopener noreferrer' });
+      node.addEventListener('click', () => closeActionSheet(false));
+    } else {
+      node = button('', () => { closeActionSheet(false); a.onSelect(); }, { class: cls });
+    }
+    if (a.icon) node.append(icon(a.icon));
+    node.append(el('span', { text: a.label }));
+    return node;
+  }));
+  $('actionTitle').textContent = title;
+  $('actionTitle').hidden = !title;
+  $('actionMsg').textContent = message;
+  $('actionMsg').hidden = !message;
+  state.sheet.returnFocus = document.activeElement;
+  state.sheet.open = true;
+  $('actionBackdrop').hidden = false;
+  $('actionSheet').hidden = false;
+  setTimeout(() => list.querySelector('button')?.focus() || list.querySelector('a')?.focus(), 40);
+}
+
+function closeActionSheet(restoreFocus = true) {
+  if (!state.sheet.open) return;
+  state.sheet.open = false;
+  $('actionSheet').hidden = true;
+  $('actionBackdrop').hidden = true;
+  const back = state.sheet.returnFocus;
+  if (restoreFocus && back && document.contains(back)) back.focus();
+}
+
+function confirmSheet({ title, message, confirmLabel, destructive = false, onConfirm }) {
+  openActionSheet({ title, message, actions: [{ label: confirmLabel, style: destructive ? 'destructive strong' : 'strong', onSelect: onConfirm }] });
+}
+
+function openDirections(shot) {
+  const urls = navUrls(shot);
+  if (!urls) { toast('This shot has no address or pin yet.'); return; }
+  openActionSheet({
+    title: `Directions to ${shot.location_name}`,
+    actions: [
+      { label: 'Google Maps', icon: 'navigate', href: urls.google },
+      { label: 'Apple Maps', icon: 'navigate', href: urls.apple },
+    ],
+  });
+}
+
+function openShotMenu(id) {
+  const shot = findShot(id);
+  if (!shot) return;
+  const status = shotStatus(shot);
+  const placed = isPlaced(shot);
+  const actions = [];
+  if (status === 'skipped') actions.push({ label: 'Unskip — mark to do', icon: 'undo', onSelect: () => setStatus(id, 'outstanding') });
+  else actions.push({ label: 'Skip this shot', icon: 'skip', onSelect: () => setStatus(id, 'skipped') });
+  if (status === 'completed') actions.push({ label: 'Mark as to do', icon: 'undo', onSelect: () => setStatus(id, 'outstanding') });
+  if (fieldMap) {
+    if (placed) actions.push({ label: 'Show on map', icon: 'map', onSelect: () => showOnMap(id) });
+    actions.push({ label: placed ? 'Move pin' : 'Place on map', icon: placed ? 'pin' : 'pinPlus', onSelect: () => startPlacing(id) });
+  }
+  const urls = navUrls(shot);
+  if (urls) {
+    actions.push({ label: 'Open in Google Maps', icon: 'external', href: urls.google });
+    actions.push({ label: 'Open in Apple Maps', icon: 'external', href: urls.apple });
+  }
+  if (shot.added_in_field) {
+    actions.push({
+      label: 'Delete shot', icon: 'trash', style: 'destructive', onSelect: () => confirmSheet({
+        title: `Delete shot ${shot.display_order}?`,
+        message: `“${shot.location_name}” will be removed. This can’t be undone.`,
+        confirmLabel: 'Delete shot', destructive: true, onConfirm: () => deleteShot(id),
+      }),
+    });
+  }
+  openActionSheet({ title: `${shot.display_order}. ${shot.location_name}`, actions });
+}
 
 // ---------- Sync indicator ----------
 function renderSync() {
@@ -128,8 +283,8 @@ function renderSync() {
   let s = 'ok';
   let text = state.lastSync ? `Synced ${state.lastSync.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}` : 'Not synced';
   if (!navigator.onLine) { s = 'offline'; text = 'Offline'; }
-  else if (state.inFlight > 0) { s = 'saving'; text = 'Syncing…'; }
-  else if (state.syncError) { s = 'error'; text = 'Sync issue · Retry'; }
+  else if (state.inFlight > 0) { s = 'saving'; text = 'Saving…'; }
+  else if (state.syncError) { s = 'error'; text = 'Retry sync'; }
   btn.dataset.state = s;
   $('syncText').textContent = text;
   btn.setAttribute('aria-label', `${text}. Tap to refresh.`);
@@ -158,6 +313,7 @@ function openDrawer(open) {
   $('drawer').classList.toggle('open', open);
   $('backdrop').hidden = !open;
   $('menuBtn').setAttribute('aria-expanded', String(open));
+  document.body.classList.toggle('sheet-open', open || state.add.open);
   if (open) $('drawer').querySelector('button')?.focus();
 }
 
@@ -165,7 +321,7 @@ function projectProgress(p) {
   const shots = p.id === state.currentId ? state.shots.map(s => ({ status: shotStatus(s) })) : (p.video_shots || []);
   const total = shots.length;
   const done = shots.filter(s => s.status === 'completed').length;
-  return { total, done, pct: total ? Math.round(done / total * 100) : 0 };
+  return { total, done, pct: pctOf(done, total) };
 }
 
 function projectPhotoProgress(p) {
@@ -179,21 +335,34 @@ function renderDrawer() {
     const list = $(listId);
     list.replaceChildren();
     const items = state.projects.filter(p => p.status === status);
-    if (!items.length) { list.append(el('li', { class: 'empty-item', text: status === 'active' ? 'No active projects' : 'None' })); continue; }
+    if (!items.length) { list.append(el('li', { class: 'empty-item', text: status === 'active' ? 'No active projects' : 'None yet' })); continue; }
     for (const p of items) {
-      const { total, done, pct } = projectProgress(p);
+      const v = projectProgress(p);
       const ph = projectPhotoProgress(p);
-      const bar = el('div', { class: 'bar' }, el('span'));
-      bar.firstChild.style.width = pct + '%';
-      const btn = el('button', { type: 'button', class: 'proj-btn', 'aria-current': p.id === state.currentId ? 'true' : 'false' },
-        el('strong', { text: p.suburb }),
-        p.project_name && p.project_name !== p.suburb ? el('div', { class: 'meta', text: p.project_name }) : null,
-        el('div', { class: 'meta', text: [`Video ${done}/${total}`, ph.total ? `Photos ${ph.done}/${ph.total}` : null, new Date(p.created_at).toLocaleDateString()].filter(Boolean).join(' · ') }),
-        bar);
+      // Ring shows both lists together, so a suburb only reads 100% when video and photos are both done.
+      const overall = pctOf(v.done + ph.done, v.total + ph.total);
+      const ring = el('span', { class: 'mini-ring', 'aria-hidden': 'true', dataset: { complete: String(overall === 100) } });
+      ring.innerHTML = ringSvg(overall);
+      ring.append(el('b', { text: String(overall) }));
+      const { place, region } = splitSuburb(p.suburb);
+      const btn = el('button', { type: 'button', class: 'proj-btn', 'aria-current': p.id === state.currentId ? 'true' : 'false',
+        'aria-label': `${p.suburb}. Video ${v.done} of ${v.total}. Photos ${ph.done} of ${ph.total}.` },
+        ring,
+        el('span', { class: 'proj-info' },
+          el('strong', { text: place }),
+          el('span', { class: 'meta', text: [`Video ${v.done}/${v.total}`, ph.total ? `Photos ${ph.done}/${ph.total}` : null].filter(Boolean).join(' · ') }),
+          el('span', { class: 'meta-sm', text: [region, new Date(p.created_at).toLocaleDateString()].filter(Boolean).join(' · ') })));
       btn.addEventListener('click', () => { location.hash = `#/project/${p.id}`; openDrawer(false); });
       list.append(el('li', {}, btn));
     }
   }
+}
+
+function renderAccount(email) {
+  $('accountEmail').textContent = email || '';
+  const local = String(email || '').split('@')[0];
+  const parts = local.split(/[._-]+/).filter(Boolean);
+  $('accountAvatar').textContent = ((parts[0]?.[0] || '') + (parts[1]?.[0] || '')).toUpperCase() || '•';
 }
 
 // ---------- Tabs ----------
@@ -224,103 +393,135 @@ function visibleShots() {
   });
 }
 
-function setBar(done, total, label) {
-  const bar = $('videoBar');
-  bar.setAttribute('aria-label', label);
-  bar.setAttribute('aria-valuemax', String(total));
-  bar.setAttribute('aria-valuenow', String(done));
-  bar.firstElementChild.style.width = (total ? Math.round(done / total * 100) : 0) + '%';
+function setSummary(done, total, title, sub, label) {
+  const pct = pctOf(done, total);
+  const ring = $('ring');
+  ring.setAttribute('aria-label', label);
+  ring.setAttribute('aria-valuemax', String(total));
+  ring.setAttribute('aria-valuenow', String(done));
+  ring.dataset.complete = String(total > 0 && done === total);
+  $('ringFill').style.strokeDashoffset = String(RING_C * (1 - pct / 100));
+  $('ringPct').textContent = `${pct}%`;
+  $('videoCount').textContent = title;
+  $('summarySub').textContent = sub;
 }
 
 function renderProject() {
   const project = currentProject();
-  $('emptyState').hidden = !!project || state.projects.length > 0;
+  $('loadingState').hidden = state.loaded;
+  $('emptyState').hidden = !state.loaded || !!project || state.projects.length > 0;
   $('projectView').hidden = !project;
   if (!project) { $('topTitle').textContent = 'Field Capture'; renderDrawer(); return; }
   ensureMap();
   const onVideo = state.tab === 'video';
 
-  $('topTitle').textContent = project.suburb;
-  $('projSuburb').textContent = project.suburb;
-  $('projName').textContent = project.project_name && project.project_name !== project.suburb ? project.project_name : '';
+  const { place, region } = splitSuburb(project.suburb);
+  const subtitle = project.project_name && project.project_name !== project.suburb ? project.project_name : '';
+  $('topTitle').textContent = place;
+  $('projSuburb').textContent = place;
+  $('projRegion').textContent = region;
+  $('projRegion').hidden = !region;
+  $('projName').textContent = subtitle;
+  $('projName').hidden = !subtitle;
 
   const total = state.shots.length;
-  const done = state.shots.filter(s => shotStatus(s) === 'completed').length;
-  const unplaced = state.shots.filter(s => !isPlaced(s)).length;
+  const counts = { all: total, outstanding: 0, completed: 0, skipped: 0, unplaced: 0 };
+  for (const s of state.shots) { counts[shotStatus(s)]++; if (!isPlaced(s)) counts.unplaced++; }
+  const done = counts.completed;
   const ph = photoProgress();
 
+  trackCompletions('shots', new Set(state.shots.filter(s => shotStatus(s) === 'completed').map(s => s.id)));
+  trackCompletions('photos', new Set(state.photos.map(photoView).filter(photoDone).map(v => v.id)));
+
   // Tabs
-  for (const [id, tab, text] of [['tabVideo', 'video', `Video ${done}/${total}`], ['tabPhotos', 'photos', `Photos ${ph.done}/${ph.total}`]]) {
+  for (const [id, countId, tab, text] of [['tabVideo', 'tabVideoCount', 'video', `${done}/${total}`], ['tabPhotos', 'tabPhotosCount', 'photos', `${ph.done}/${ph.total}`]]) {
     const t = $(id);
-    t.textContent = text;
+    $(countId).textContent = text;
     t.setAttribute('aria-selected', String(state.tab === tab));
     t.tabIndex = state.tab === tab ? 0 : -1;
   }
   $('videoPanel').hidden = !onVideo;
   $('photoPanel').hidden = onVideo;
 
-  // Header shows the progress for the tab you're on
+  // Summary card follows the tab you're on
   if (onVideo) {
-    $('videoCount').textContent = `Video capture: ${done} of ${total} completed`;
-    setBar(done, total, 'Video capture progress');
+    const sub = done === total && total > 0
+      ? 'Every video shot is captured.'
+      : [`${counts.outstanding} to do`, counts.skipped ? `${counts.skipped} skipped` : null].filter(Boolean).join(' · ');
+    setSummary(done, total, `${done} of ${plural(total, 'shot')} done`, sub, 'Video capture progress');
   } else {
-    $('videoCount').textContent = `Photos: ${ph.done} of ${ph.total} items done · ${plural(ph.images, 'image')}`;
-    setBar(ph.done, ph.total, 'Photo checklist progress');
+    setSummary(ph.done, ph.total, `${ph.done} of ${plural(ph.total, 'item')} complete`,
+      `${plural(ph.images, 'image')} captured`, 'Photo checklist progress');
   }
-  $('unplacedChip').hidden = !onVideo || unplaced === 0;
-  $('unplacedChip').textContent = `⚑ ${unplaced} location${unplaced === 1 ? '' : 's'} not placed`;
+  $('unplacedChip').hidden = !onVideo || counts.unplaced === 0;
+  $('unplacedChip').replaceChildren(icon('flag'), el('span', { text: `${counts.unplaced} not placed on the map` }));
   renderGeo();
 
-  const counts = { all: total, outstanding: 0, completed: 0, skipped: 0, unplaced };
-  for (const s of state.shots) counts[shotStatus(s)]++;
   const labels = { all: 'All', outstanding: 'To do', completed: 'Done', skipped: 'Skipped', unplaced: 'Not placed' };
   for (const b of $('filters').querySelectorAll('button')) {
     const f = b.dataset.filter;
     b.setAttribute('aria-pressed', String(f === state.filter));
-    b.textContent = `${labels[f]} (${counts[f]})`;
+    b.replaceChildren(el('span', { text: labels[f] }), el('span', { class: 'chip-count', text: String(counts[f]) }));
   }
   const visible = visibleShots();
   $('shotList').replaceChildren(...visible.map(renderShot));
   $('filterEmpty').hidden = visible.length > 0;
-  $('addShotBtn').disabled = project.status === 'archived';
+  $('addShotBtn').hidden = project.status === 'archived' || !!state.placing;
 
   renderPhotos();
   renderDrawer();
   renderMap();
 }
 
+function tag(text, cls, iconName) {
+  const t = el('span', { class: `tag ${cls}` });
+  if (iconName) t.append(icon(iconName));
+  t.append(el('span', { text }));
+  return t;
+}
+
 function renderShot(shot) {
   const status = shotStatus(shot);
-  const actions = el('div', { class: 'actions', role: 'group', 'aria-label': `Status for ${shot.location_name}` },
-    ...['completed', 'skipped', 'outstanding'].map(value => button(
-      value === 'completed' ? '✓ Done' : value === 'skipped' ? 'Skip' : 'To do',
-      () => setStatus(shot.id, value),
-      { dataset: { set: value }, 'aria-pressed': String(status === value) })));
-  const links = [];
+  const done = status === 'completed';
+  const placed = isPlaced(shot);
+  const n = shot.display_order;
+
+  const tags = [];
+  if (status === 'skipped') tags.push(tag('Skipped', 'tag-skip', 'skip'));
+  if (shot.added_in_field) tags.push(tag('Added in field', 'tag-field', 'plus'));
+  if (!placed) tags.push(tag('Not placed', 'tag-warn', 'flag'));
+  else if (shot.location_source === 'geocoded' && !shot.added_in_field) tags.push(tag('Pin from address — check it', 'tag-approx', 'approx'));
+
+  const num = applyPop(el('span', { class: 'num', 'aria-hidden': 'true' }, done ? icon('check') : String(n)), shot.id);
+
+  const doneBtn = button('', () => setStatus(shot.id, done ? 'outstanding' : 'completed'), {
+    class: `btn-done${done ? ' is-done' : status === 'skipped' ? ' is-skipped' : ''}`,
+    'aria-pressed': String(done),
+    'aria-label': done ? `Shot ${n} is done. Tap to mark it to do.` : `Mark shot ${n} done`,
+    dataset: { set: 'completed' },
+  });
+  doneBtn.append(icon('check'), el('span', { text: done ? 'Done' : 'Mark done' }));
+
+  const tools = [doneBtn];
+  if (navUrls(shot)) tools.push(iconButton('navigate', 'Directions', () => openDirections(shot)));
   if (fieldMap) {
-    if (isPlaced(shot)) links.push(button('Show on map', () => showOnMap(shot.id), { class: 'map-link' }));
-    links.push(button(isPlaced(shot) ? 'Move pin' : 'Place on map', () => startPlacing(shot.id), { class: 'map-link' }));
+    tools.push(placed
+      ? iconButton('map', 'Show on map', () => showOnMap(shot.id))
+      : iconButton('pinPlus', 'Place on map', () => startPlacing(shot.id)));
   }
-  const urls = navUrls(shot);
-  if (urls) links.push(extLink(urls.google, 'Google Maps'), extLink(urls.apple, 'Apple Maps'));
-  if (shot.added_in_field) links.push(button('Delete', () => deleteShot(shot.id), { class: 'danger-link', 'aria-label': `Delete shot ${shot.display_order}` }));
-  const badges = [];
-  if (shot.added_in_field) badges.push(el('span', { class: 'chip field', text: '＋ Added in field' }));
-  if (!isPlaced(shot)) badges.push(el('span', { class: 'chip warn', text: '⚑ Location not placed' }));
-  else if (shot.location_source === 'geocoded' && !shot.added_in_field) badges.push(el('span', { class: 'chip approx', text: '≈ Pin from address — check it' }));
+  tools.push(iconButton('more', 'More actions', () => openShotMenu(shot.id)));
+
   return el('li', { class: `shot${shot.id === state.selectedId ? ' selected' : ''}`, dataset: { status }, id: `shot-${shot.id}` },
     el('div', { class: 'shot-top' },
-      el('span', { class: 'num', 'aria-hidden': 'true', text: String(shot.display_order) }),
-      el('div', {},
+      num,
+      el('div', { class: 'shot-main' },
         el('div', { class: 'shot-title', text: shot.location_name }),
-        el('div', { class: 'shot-sub', text: [shot.category, shot.address].filter(Boolean).join(' · ') }),
-        el('div', { class: `status-label ${status}`, text: STATUS_LABEL[status] }),
-        badges.length ? el('div', { class: 'badges' }, ...badges) : null)),
+        (shot.category || shot.address) ? el('div', { class: 'shot-sub', text: [shot.category, shot.address].filter(Boolean).join(' · ') }) : null,
+        tags.length ? el('div', { class: 'tags' }, ...tags) : null)),
     shot.shot_description ? el('p', { class: 'shot-desc', text: shot.shot_description }) : null,
     shot.capture_instructions ? el('p', { class: 'shot-note', text: shot.capture_instructions }) : null,
     shot.notes ? el('p', { class: 'shot-note', text: shot.notes }) : null,
-    actions,
-    links.length ? el('div', { class: 'nav-links' }, ...links) : null);
+    el('div', { class: 'shot-actions', role: 'group', 'aria-label': `Actions for shot ${n}` }, ...tools));
 }
 
 // ---------- Map ----------
@@ -336,7 +537,8 @@ function ensureMap() {
     L: window.L, tileUrl: MAP_TILE_URL, attribution: MAP_ATTRIBUTION,
     onMarkerTap: id => selectShot(id, { popup: true }),
   });
-    fieldMap.map.doubleClickZoom?.disable();
+  // Double-tap shouldn't zoom: it fires by accident when tapping pins. Pinch and +/- still zoom.
+  fieldMap.map.doubleClickZoom?.disable();
   if (geocoder) fieldMap.addAttribution('Locations by <a href="https://www.geoapify.com/" target="_blank" rel="noopener">Geoapify</a>');
   applyMapHidden(localStorage.getItem(MAP_HIDDEN_KEY) === '1');
   return fieldMap;
@@ -351,19 +553,21 @@ function renderMap() {
 
 function popupFor(shot) {
   const status = shotStatus(shot);
-  const urls = navUrls(shot);
   const desc = shot.shot_description && shot.shot_description.length > 160 ? shot.shot_description.slice(0, 157) + '…' : shot.shot_description;
   const toggle = status === 'completed'
     ? button('Mark to do', () => { setStatus(shot.id, 'outstanding'); refreshPopup(shot.id); })
     : button('✓ Done', () => { setStatus(shot.id, 'completed'); refreshPopup(shot.id); }, { class: 'primary' });
-  return el('div', {},
-    el('div', { class: 'pop-title', text: `${shot.display_order}. ${shot.location_name}` }),
-    el('div', { class: 'pop-sub', text: [shot.category, STATUS_LABEL[status], shot.added_in_field ? 'Added in field' : null].filter(Boolean).join(' · ') }),
+  return el('div', { class: 'pop' },
+    el('div', { class: 'pop-head' },
+      el('span', { class: `pop-num s-${status}`, text: String(shot.display_order) }),
+      el('div', {},
+        el('div', { class: 'pop-title', text: shot.location_name }),
+        el('div', { class: 'pop-sub', text: [shot.category, STATUS_LABEL[status], shot.added_in_field ? 'Added in field' : null].filter(Boolean).join(' · ') }))),
     desc ? el('p', { class: 'pop-desc', text: desc }) : null,
-    shot.location_source === 'geocoded' && !shot.added_in_field ? el('p', { class: 'pop-sub', text: 'Pin found from the address — check it’s the right spot.' }) : null,
+    shot.location_source === 'geocoded' && !shot.added_in_field ? el('p', { class: 'pop-note', text: 'Pin found from the address — check it’s the right spot.' }) : null,
     el('div', { class: 'pop-actions' },
       toggle,
-      urls ? extLink(urls.google, 'Navigate') : null,
+      navUrls(shot) ? button('Directions', () => openDirections(shot)) : null,
       button('Move pin', () => startPlacing(shot.id)),
       button('Show in list', () => showInList(shot.id))));
 }
@@ -411,7 +615,8 @@ function showInList(id) {
 
 function applyMapHidden(hidden) {
   $('mapBody').hidden = hidden;
-  $('mapToggle').textContent = hidden ? 'Show map' : 'Hide map';
+  $('mapToggle').textContent = hidden ? 'Show' : 'Hide';
+  $('mapToggle').setAttribute('aria-label', hidden ? 'Show map' : 'Hide map');
   $('mapToggle').setAttribute('aria-expanded', String(!hidden));
   localStorage.setItem(MAP_HIDDEN_KEY, hidden ? '1' : '0');
   if (!hidden) fieldMap?.invalidate();
@@ -420,8 +625,10 @@ function applyMapHidden(hidden) {
 function setFull(on) {
   $('mapSection').classList.toggle('full', on);
   document.body.classList.toggle('map-is-full', on);
-  $('mapFull').setAttribute('aria-pressed', String(on));
-  $('mapFull').setAttribute('aria-label', on ? 'Exit full screen map' : 'Full screen map');
+  const b = $('mapFull');
+  b.setAttribute('aria-pressed', String(on));
+  b.setAttribute('aria-label', on ? 'Exit full screen map' : 'Full screen map');
+  b.replaceChildren(icon(on ? 'collapse' : 'expand'));
   if (on && $('mapBody').hidden) applyMapHidden(false);
   fieldMap?.invalidate();
 }
@@ -455,7 +662,7 @@ function renderPlaceBar() {
   const shot = findShot(p.shotId);
   const label = shot ? `${shot.display_order}. ${shot.location_name}` : 'this shot';
   $('placeText').textContent = p.latlng
-    ? `Drag the orange pin or tap the map to adjust “${label}”, then save.`
+    ? `Drag the pin or tap the map to adjust “${label}”, then save.`
     : `Tap the map where “${label}” is.`;
   $('placeSave').disabled = !p.latlng || !p.moved;
 }
@@ -533,7 +740,7 @@ function renderGeo() {
   const g = state.geo;
   const running = g.running && g.projectId === state.currentId;
   $('geoStatus').hidden = !running;
-  if (running) $('geoStatus').textContent = `Finding locations ${g.done}/${g.total}…`;
+  if (running) $('geoStatus').textContent = `Finding locations ${g.done}/${g.total}`;
   const project = currentProject();
   $('findBtn').hidden = !geocoder || running || !project || state.tab !== 'video' || lookupTargets(project, true).length === 0;
 }
@@ -693,7 +900,7 @@ function openAdd() {
   $('addSheet').hidden = false;
   $('sheetBackdrop').hidden = false;
   document.body.classList.add('sheet-open');
-  setTimeout(() => $('addName').focus(), 60);
+  setTimeout(() => $('addName').focus(), 80);
   centreFor(project).then(c => { if (state.add.open) state.add.centre = c; }).catch(() => {});
 }
 
@@ -715,8 +922,8 @@ function renderAddLoc() {
   $('addLocPick').hidden = !!loc;
   if (loc) {
     $('addLocText').textContent = loc.source === 'device_gps'
-      ? `📍 Your current location${loc.accuracy ? ` (±${Math.round(loc.accuracy)} m)` : ''}`
-      : `📍 ${loc.label}`;
+      ? `Your current location${loc.accuracy ? ` (±${Math.round(loc.accuracy)} m)` : ''}`
+      : loc.label;
   }
   $('addSave').textContent = loc || !fieldMap ? 'Save shot' : 'Save & place on map';
   $('addNoLoc').hidden = !!loc || !fieldMap;
@@ -749,9 +956,9 @@ async function runSearch(text) {
     a.results = results;
     $('addResults').replaceChildren(...results.map((r, i) => {
       const dist = centre ? distanceKm(centre, r) : null;
-      const where = dist === null ? '' : dist < 1 ? 'under 1 km away' : `${Math.round(dist)} km away`;
+      const where = dist === null ? '' : dist < 1 ? 'Under 1 km away' : `${Math.round(dist)} km away`;
       const b = button('', () => chooseResult(i), { class: 'result' });
-      b.append(el('strong', { text: r.label }), el('span', { text: [r.sub, where].filter(Boolean).join(' · ') }));
+      b.append(icon('pin'), el('span', { class: 'result-text' }, el('strong', { text: r.label }), el('span', { text: [where, r.sub].filter(Boolean).join(' · ') })));
       return el('li', {}, b);
     }));
     $('addSearchMsg').textContent = results.length ? '' : 'No matches. Try another name, or save and place it on the map.';
@@ -852,11 +1059,11 @@ async function saveAdd({ placeAfter }) {
   }
 }
 
+/** Called after the user confirms in the action sheet. Only field-added shots can be deleted. */
 async function deleteShot(id) {
   const shot = findShot(id);
   if (!shot || !shot.added_in_field) return;
   if (!navigator.onLine) { toast(OFFLINE_MSG); return; }
-  if (!confirm(`Delete shot ${shot.display_order}, “${shot.location_name}”? This can’t be undone.`)) return;
   state.inFlight++; renderSync();
   try {
     const rows = await sb.remove('video_shots', `id=eq.${q(id)}&added_in_field=is.true`);
@@ -908,7 +1115,7 @@ function renderPhotos() {
   const focusKey = document.activeElement && list.contains(document.activeElement) ? document.activeElement.dataset.focusKey : null;
   const typed = state.editingTarget ? $(`target-${state.editingTarget}`)?.value : undefined;
   if (!state.photos.length) {
-    list.replaceChildren(el('li', { class: 'muted center', text: 'There’s no photo checklist for this project.' }));
+    list.replaceChildren(el('li', { class: 'list-empty', text: 'There’s no photo checklist for this project.' }));
     return;
   }
   list.replaceChildren(...state.photos.map(renderPhoto));
@@ -926,15 +1133,26 @@ function renderPhoto(row, i) {
   const target = hasTarget(v);
   const done = photoDone(v);
   const st = v.not_applicable ? 'na' : done ? 'done' : 'open';
-  const label = v.not_applicable ? 'N/A'
-    : done ? `Done · ${qty} of ${v.required_qty}`
+  const label = v.not_applicable ? 'Not applicable'
+    : done ? `Complete · ${qty} of ${v.required_qty}`
     : target ? `${qty} of ${v.required_qty}`
-    : `${plural(qty, 'image')} taken · set a target to finish`;
+    : `${plural(qty, 'image')} · set a target to finish`;
 
-  const counter = el('div', { class: 'counter', role: 'group', 'aria-label': `Images for ${name}` },
+  const num = applyPop(el('span', { class: 'num', 'aria-hidden': 'true' }, st === 'done' ? icon('check') : String(i + 1)), row.id);
+
+  const status = el('div', { class: 'photo-status' }, el('span', { class: `status-text ${st}`, text: label }));
+  if (target && !v.not_applicable) {
+    const fill = el('span');
+    fill.style.width = `${v.required_qty ? Math.min(100, Math.round(qty / v.required_qty * 100)) : 100}%`;
+    status.append(el('div', { class: 'mini-bar', 'aria-hidden': 'true' }, fill));
+  }
+
+  const count = el('output', { class: 'count' }, String(qty));
+  if (target) count.append(el('small', { text: ` / ${v.required_qty}` }));
+  const stepper = el('div', { class: 'stepper', role: 'group', 'aria-label': `Images for ${name}` },
     button('−', () => changePhoto(row.id, { captured_qty: Math.max(0, qty - 1) }),
       { class: 'step', 'aria-label': `One fewer image for ${name}`, disabled: v.not_applicable || qty <= 0, dataset: { focusKey: `${row.id}:minus` } }),
-    el('output', { class: 'count', text: target ? `${qty} / ${v.required_qty}` : String(qty) }),
+    count,
     button('+', () => changePhoto(row.id, { captured_qty: Math.min(999, qty + 1) }),
       { class: 'step', 'aria-label': `One more image for ${name}`, disabled: v.not_applicable || qty >= 999, dataset: { focusKey: `${row.id}:plus` } }));
 
@@ -954,24 +1172,26 @@ function renderPhoto(row, i) {
       button('Save', () => saveTarget(row.id, input.value), { class: 'tool primary' }),
       button('Cancel', cancelTarget, { class: 'tool' }));
   } else {
+    const targetBtn = button('', () => {
+      state.editingTarget = row.id;
+      renderPhotos();
+      $(`target-${row.id}`)?.focus();
+    }, { class: 'tool', disabled: v.not_applicable, dataset: { focusKey: `${row.id}:edit` } });
+    targetBtn.append(icon('pencil'), el('span', { text: target ? `Target ${v.required_qty}` : 'Set target' }));
     tools = el('div', { class: 'photo-tools' },
-      button(target ? `Target: ${v.required_qty}` : 'Set target', () => {
-        state.editingTarget = row.id;
-        renderPhotos();
-        $(`target-${row.id}`)?.focus();
-      }, { class: 'tool', disabled: v.not_applicable, dataset: { focusKey: `${row.id}:edit` } }),
+      targetBtn,
       button(v.not_applicable ? 'Undo N/A' : 'N/A', () => changePhoto(row.id, { not_applicable: !v.not_applicable }, { immediate: true }),
-        { class: 'tool', 'aria-pressed': String(!!v.not_applicable), dataset: { focusKey: `${row.id}:na` } }));
+        { class: 'tool', 'aria-pressed': String(!!v.not_applicable), 'aria-label': v.not_applicable ? `Undo not applicable for ${name}` : `Mark ${name} not applicable`, dataset: { focusKey: `${row.id}:na` } }));
   }
 
   return el('li', { class: 'photo', dataset: { state: st } },
-    el('div', { class: 'shot-top' },
-      el('span', { class: 'num', 'aria-hidden': 'true', text: String(i + 1) }),
-      el('div', {},
-        el('div', { class: 'shot-title', text: name }),
-        v.capture_instructions ? el('div', { class: 'shot-sub', text: v.capture_instructions }) : null,
-        el('div', { class: `status-label ${st}`, text: label }))),
-    el('div', { class: 'photo-controls' }, counter, tools));
+    el('div', { class: 'photo-head' },
+      num,
+      el('div', { class: 'photo-main' },
+        el('div', { class: 'photo-title', text: name }),
+        v.capture_instructions ? el('p', { class: 'photo-desc', text: v.capture_instructions }) : null)),
+    status,
+    el('div', { class: 'photo-controls' }, stepper, tools));
 }
 
 function cancelTarget() {
@@ -1074,17 +1294,20 @@ function switchedProject() {
   stopLookup();
   flushPhotoSaves();
   closeAdd();
+  closeActionSheet(false);
   if (state.placing) endPlacing();
   state.filter = 'all';
   state.selectedId = null;
   state.popupId = null;
   state.editingTarget = null;
   state.photos = [];
+  state.prevDone = { shots: null, photos: null };
+  state.popAt.clear();
   if (fieldMap) { fieldMap.closePopup(); fieldMap.render([], shotStatus, null); fieldMap.fitted = false; }
 }
 
 async function refresh({ quiet = false } = {}) {
-  if (!navigator.onLine) { renderSync(); return; }
+  if (!navigator.onLine) { state.loaded = true; renderProject(); renderSync(); return; }
   state.lastRefreshAt = Date.now();
   state.inFlight++; renderSync();
   let loadedId = null;
@@ -1111,6 +1334,7 @@ async function refresh({ quiet = false } = {}) {
     if (!quiet) toast(err.message);
   } finally {
     state.inFlight = Math.max(0, state.inFlight - 1);
+    state.loaded = true;
     renderProject();
     renderSync();
     if (fieldMap && !fieldMap.fitted && state.tab === 'video') fieldMap.fitAll(state.centres.get(state.currentId));
@@ -1122,15 +1346,39 @@ async function refresh({ quiet = false } = {}) {
 async function enterApp() {
   const session = await sb.getSession();
   if (!session) { show('signin'); return; }
-  $('accountEmail').textContent = session.user?.email || '';
+  renderAccount(session.user?.email);
   show('main');
+  renderProject();
   await refresh();
+}
+
+/** Large title → compact app-bar title once you scroll past it (iOS-style). */
+function watchHeroTitle() {
+  const bar = document.querySelector('.appbar');
+  if (!bar) return;
+  if (!('IntersectionObserver' in window)) { bar.classList.add('show-title'); return; }
+  new IntersectionObserver(([entry]) => bar.classList.toggle('show-title', !entry.isIntersecting),
+    { rootMargin: '-64px 0px 0px 0px' }).observe($('projSuburb'));
+}
+
+async function signOut() {
+  switchedProject();
+  fieldMap?.stopLocating();
+  await sb.signOut();
+  localStorage.removeItem(LAST_PROJECT_KEY);
+  Object.assign(state, { projects: [], currentId: null, shots: [], photos: [], lastSync: null, loaded: false });
+  state.optimistic.clear();
+  state.photoPending.clear();
+  state.centres.clear();
+  openDrawer(false);
+  show('signin');
 }
 
 function bindEvents() {
   $('signInForm').addEventListener('submit', async e => {
     e.preventDefault();
     $('signInBtn').disabled = true;
+    $('signInBtn').textContent = 'Signing in…';
     $('signInMsg').textContent = '';
     try {
       await sb.signIn($('email').value.trim(), $('password').value);
@@ -1140,28 +1388,26 @@ function bindEvents() {
       $('signInMsg').textContent = err.message;
     } finally {
       $('signInBtn').disabled = false;
+      $('signInBtn').textContent = 'Sign in';
     }
   });
 
-  $('signOutBtn').addEventListener('click', async () => {
-    if (state.inFlight > 0 && !confirm('A change is still saving. Sign out anyway?')) return;
-    switchedProject();
-    fieldMap?.stopLocating();
-    await sb.signOut();
-    localStorage.removeItem(LAST_PROJECT_KEY);
-    Object.assign(state, { projects: [], currentId: null, shots: [], photos: [], lastSync: null });
-    state.optimistic.clear();
-    state.photoPending.clear();
-    state.centres.clear();
-    openDrawer(false);
-    show('signin');
+  $('signOutBtn').addEventListener('click', () => {
+    if (state.inFlight > 0) {
+      confirmSheet({ title: 'A change is still saving', message: 'If you sign out now it may not be saved.', confirmLabel: 'Sign out anyway', destructive: true, onConfirm: signOut });
+      return;
+    }
+    signOut();
   });
 
   $('menuBtn').addEventListener('click', () => openDrawer(true));
   $('closeDrawer').addEventListener('click', () => openDrawer(false));
   $('backdrop').addEventListener('click', () => openDrawer(false));
+  $('actionBackdrop').addEventListener('click', () => closeActionSheet());
+  $('actionCancel').addEventListener('click', () => closeActionSheet());
   document.addEventListener('keydown', e => {
     if (e.key !== 'Escape') return;
+    if (state.sheet.open) { closeActionSheet(); return; }
     if (state.add.open) { closeAdd(); return; }
     openDrawer(false);
     if ($('mapSection').classList.contains('full')) setFull(false);
@@ -1253,6 +1499,14 @@ function bindEvents() {
   window.addEventListener('online', () => { renderSync(); if (!$('mainView').hidden && !state.add.open) refresh({ quiet: true }); });
   window.addEventListener('offline', renderSync);
   window.addEventListener('resize', () => fieldMap?.invalidate());
+  // The Add shot button shrinks to a round + once you scroll into the list, so it covers less.
+  let fabTick = false;
+  window.addEventListener('scroll', () => {
+    if (fabTick) return;
+    fabTick = true;
+    requestAnimationFrame(() => { fabTick = false; $('addShotBtn').classList.toggle('compact', window.scrollY > 480); });
+  }, { passive: true });
+  watchHeroTitle();
 }
 
 function registerServiceWorker() {

@@ -3,9 +3,12 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<meta name="theme-color" content="#153e70">
+<meta name="theme-color" content="#f3f4f8" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#0c0e14" media="(prefers-color-scheme: dark)">
+<meta name="color-scheme" content="light dark">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
 <meta name="apple-mobile-web-app-title" content="Field Capture">
 <!-- Map tile servers require the site origin to be sent; navigation links use rel="noreferrer". -->
 <meta name="referrer" content="strict-origin-when-cross-origin">
@@ -18,176 +21,265 @@
 </head>
 <body>
 <div id="app">
-  <section id="setupView" class="center-view" hidden>
-    <h1>Setup required</h1>
-    <p>Add your Supabase URL and publishable key to <code>js/config.js</code>, then redeploy.</p>
+
+  <!-- ===== Setup ===== -->
+  <section id="setupView" class="auth-view" hidden>
+    <div class="auth-hero">
+      <img src="icons/icon-192.png" alt="" width="76" height="76" class="app-icon">
+      <h1>Setup required</h1>
+      <p>Add your Supabase URL and publishable key to <code>js/config.js</code>, then redeploy.</p>
+    </div>
   </section>
 
-  <section id="signInView" class="center-view" hidden>
-    <img src="icons/icon-192.png" alt="" width="72" height="72">
-    <h1>Field Capture</h1>
-    <form id="signInForm" class="stack">
-      <label for="email">Email</label>
-      <input id="email" type="email" autocomplete="username" inputmode="email" required>
-      <label for="password">Password</label>
-      <input id="password" type="password" autocomplete="current-password" required>
-      <button id="signInBtn" class="btn primary" type="submit">Sign in</button>
-      <p id="signInMsg" class="msg" role="alert"></p>
+  <!-- ===== Sign in ===== -->
+  <section id="signInView" class="auth-view" hidden>
+    <div class="auth-hero">
+      <img src="icons/icon-192.png" alt="" width="76" height="76" class="app-icon">
+      <h1>Field Capture</h1>
+      <p>Shot lists, maps and photo checklists for every suburb.</p>
+    </div>
+    <form id="signInForm" class="auth-card">
+      <div class="field-group">
+        <label class="field">
+          <span class="field-label">Email</span>
+          <input id="email" type="email" autocomplete="username" inputmode="email" placeholder="name@company.com" required>
+        </label>
+        <label class="field">
+          <span class="field-label">Password</span>
+          <input id="password" type="password" autocomplete="current-password" placeholder="Password" required>
+        </label>
+      </div>
+      <button id="signInBtn" class="btn btn-primary btn-block btn-lg" type="submit">Sign in</button>
+      <p id="signInMsg" class="form-error" role="alert"></p>
     </form>
   </section>
 
+  <!-- ===== Main ===== -->
   <div id="mainView" hidden>
-    <header class="topbar">
-      <button id="menuBtn" class="icon-btn" type="button" aria-label="Open projects" aria-controls="drawer" aria-expanded="false">
-        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h18M3 12h18M3 18h18"/></svg>
+    <header class="appbar">
+      <button id="menuBtn" class="icon-btn" type="button" aria-label="Projects" aria-controls="drawer" aria-expanded="false">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h10"/></svg>
       </button>
-      <div class="topbar-title" id="topTitle">Field Capture</div>
-      <button id="syncBtn" class="sync" type="button"><span class="dot" aria-hidden="true"></span><span id="syncText">—</span></button>
+      <div class="appbar-title" id="topTitle">Field Capture</div>
+      <button id="syncBtn" class="sync-pill" type="button"><span class="sync-icon" aria-hidden="true"></span><span id="syncText">—</span></button>
     </header>
 
     <div id="backdrop" class="backdrop" hidden></div>
     <nav id="drawer" class="drawer" aria-label="Projects">
       <div class="drawer-head">
-        <strong>Projects</strong>
+        <h2>Projects</h2>
         <button id="closeDrawer" class="icon-btn only-mobile" type="button" aria-label="Close projects">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>
         </button>
       </div>
       <div class="drawer-body">
-        <h3>Active</h3>
+        <h3 class="list-heading">Active</h3>
         <ul id="activeList" class="proj-list"></ul>
-        <h3>Completed</h3>
+        <h3 class="list-heading">Completed</h3>
         <ul id="completedList" class="proj-list"></ul>
       </div>
       <div class="drawer-foot">
-        <div class="muted" id="accountEmail"></div>
-        <button id="signOutBtn" class="btn ghost" type="button">Sign out</button>
+        <div class="account">
+          <span id="accountAvatar" class="avatar" aria-hidden="true"></span>
+          <div class="account-text">
+            <div class="account-label">Signed in as</div>
+            <div id="accountEmail" class="account-email"></div>
+          </div>
+        </div>
+        <button id="signOutBtn" class="btn btn-secondary btn-block" type="button">Sign out</button>
       </div>
     </nav>
 
     <main id="content" class="content" tabindex="-1">
+      <div id="loadingState" class="loading" aria-label="Loading">
+        <div class="sk sk-eyebrow"></div>
+        <div class="sk sk-title"></div>
+        <div class="sk sk-card"></div>
+        <div class="sk sk-seg"></div>
+        <div class="sk sk-map"></div>
+        <div class="sk sk-row"></div>
+        <div class="sk sk-row"></div>
+      </div>
+
       <div id="emptyState" class="empty" hidden>
+        <div class="empty-art" aria-hidden="true">
+          <svg viewBox="0 0 24 24"><path d="M9 4L3 6v14l6-2 6 2 6-2V4l-6 2-6-2zM9 4v14M15 6v14"/></svg>
+        </div>
         <h2>No projects yet</h2>
-        <p>On your computer, open a WE shot list, click the extension and choose <strong>Send to Field App</strong>. It will appear here.</p>
-        <button id="emptyRefresh" class="btn primary" type="button">Check again</button>
+        <p>On your computer, open a WE shot list, click the extension and choose <strong>Send to Field App</strong>. It’ll appear here.</p>
+        <button id="emptyRefresh" class="btn btn-primary" type="button">Check again</button>
       </div>
 
       <div id="projectView" hidden>
-        <section class="proj-header">
+        <section class="hero">
+          <p id="projRegion" class="eyebrow"></p>
           <h1 id="projSuburb"></h1>
-          <div id="projName" class="muted"></div>
-          <div class="progress-row">
-            <span id="videoCount" class="big-count"></span>
+          <p id="projName" class="hero-sub"></p>
+        </section>
+
+        <section class="summary card">
+          <div class="summary-main">
+            <div id="ring" class="ring" role="progressbar" aria-valuemin="0" aria-label="Progress">
+              <svg viewBox="0 0 44 44" aria-hidden="true"><circle class="ring-track" cx="22" cy="22" r="19"/><circle id="ringFill" class="ring-fill" cx="22" cy="22" r="19"/></svg>
+              <span id="ringPct">0%</span>
+            </div>
+            <div class="summary-text">
+              <div id="videoCount" class="summary-title"></div>
+              <div id="summarySub" class="summary-sub"></div>
+            </div>
           </div>
-          <div class="bar" role="progressbar" aria-label="Video capture progress" aria-valuemin="0" id="videoBar"><span></span></div>
-          <div class="progress-row">
-            <span id="unplacedChip" class="chip warn" hidden></span>
-            <span id="geoStatus" class="chip info" role="status" aria-live="polite" hidden></span>
-            <button id="findBtn" class="chip-btn" type="button" hidden>Find locations</button>
+          <div class="notices">
+            <span id="unplacedChip" class="pill pill-warn" hidden></span>
+            <span id="geoStatus" class="pill pill-info" role="status" aria-live="polite" hidden></span>
+            <button id="findBtn" class="link-btn" type="button" hidden>Find locations</button>
           </div>
         </section>
 
-        <div id="tabs" class="tabs" role="tablist" aria-label="Shot lists">
-          <button id="tabVideo" type="button" role="tab" data-tab="video" aria-controls="videoPanel" aria-selected="true">Video</button>
-          <button id="tabPhotos" type="button" role="tab" data-tab="photos" aria-controls="photoPanel" aria-selected="false">Photos</button>
+        <div class="tabs-wrap">
+          <div id="tabs" class="segmented" role="tablist" aria-label="Shot lists">
+            <button id="tabVideo" type="button" role="tab" data-tab="video" aria-controls="videoPanel" aria-selected="true">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3.5 7.5h11v9h-11zM14.5 10.5l6-3v9l-6-3"/></svg>
+              <span>Video</span><span id="tabVideoCount" class="seg-count"></span>
+            </button>
+            <button id="tabPhotos" type="button" role="tab" data-tab="photos" aria-controls="photoPanel" aria-selected="false">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8h3l2-3h6l2 3h3v11H4z"/><circle cx="12" cy="13" r="3.5"/></svg>
+              <span>Photos</span><span id="tabPhotosCount" class="seg-count"></span>
+            </button>
+          </div>
         </div>
 
         <div id="videoPanel" role="tabpanel" aria-labelledby="tabVideo">
           <section id="mapSection" class="map-section" aria-label="Map of video shot locations">
-            <div class="map-bar">
+            <div class="section-head map-bar">
               <h2 class="section-title">Map</h2>
-              <button id="mapToggle" class="chip-btn" type="button" aria-expanded="true" aria-controls="mapBody">Hide map</button>
+              <button id="mapToggle" class="link-btn" type="button" aria-expanded="true" aria-controls="mapBody">Hide</button>
             </div>
-            <div id="mapBody" class="map-body">
+            <div id="mapBody" class="map-card">
               <div id="map" class="map" role="application" aria-label="Interactive map"></div>
               <div class="map-tools" role="group" aria-label="Map tools">
-                <button id="mapFull" class="map-tool" type="button" aria-label="Full screen map">
+                <button id="mapFull" class="map-tool" type="button" aria-label="Full screen map" aria-pressed="false">
                   <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg>
                 </button>
-                <button id="mapLocate" class="map-tool" type="button" aria-label="Show my location">
-                  <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3"/></svg>
+                <button id="mapLocate" class="map-tool" type="button" aria-label="Show my location" aria-pressed="false">
+                  <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3.5v3M12 17.5v3M3.5 12h3M17.5 12h3"/><circle cx="12" cy="12" r="5"/></svg>
                 </button>
                 <button id="mapFit" class="map-tool" type="button" aria-label="Show all pins">
-                  <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 21s-6-5.3-6-10a6 6 0 0 1 12 0c0 4.7-6 10-6 10z"/><circle cx="12" cy="11" r="2"/></svg>
+                  <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/><circle cx="12" cy="12" r="2.5"/></svg>
                 </button>
               </div>
-              <div id="mapEmpty" class="map-empty" hidden>No pins to show yet. Use <strong>Place on map</strong> on a shot below.</div>
+              <div id="mapEmpty" class="map-empty" hidden>No pins yet. Use <strong>Place on map</strong> on a shot below.</div>
               <div id="placeBar" class="place-bar" role="region" aria-live="polite" hidden>
                 <div id="placeText" class="place-text"></div>
                 <div class="place-actions">
-                  <button id="placeSave" class="btn primary" type="button" disabled>Save pin</button>
-                  <button id="placeHere" class="btn ghost-dark" type="button">Use my location</button>
-                  <button id="placeCancel" class="btn ghost-dark" type="button">Cancel</button>
+                  <button id="placeCancel" class="btn btn-glass" type="button">Cancel</button>
+                  <button id="placeHere" class="btn btn-glass" type="button">My location</button>
+                  <button id="placeSave" class="btn btn-primary" type="button" disabled>Save pin</button>
                 </div>
               </div>
             </div>
           </section>
 
-          <div class="filters" role="group" aria-label="Filter video shots" id="filters">
+          <div class="section-head">
+            <h2 class="section-title">Shots</h2>
+          </div>
+          <div class="chips" role="group" aria-label="Filter video shots" id="filters">
             <button type="button" data-filter="all">All</button>
             <button type="button" data-filter="outstanding">To do</button>
             <button type="button" data-filter="completed">Done</button>
             <button type="button" data-filter="skipped">Skipped</button>
             <button type="button" data-filter="unplaced">Not placed</button>
           </div>
-
-          <div class="list-bar">
-            <h2 class="section-title">Video shots</h2>
-            <button id="addShotBtn" class="chip-btn add" type="button">+ Add shot</button>
-          </div>
           <ol id="shotList" class="shot-list"></ol>
-          <p id="filterEmpty" class="muted center" hidden>Nothing in this filter.</p>
+          <p id="filterEmpty" class="list-empty" hidden>Nothing in this filter.</p>
+
+          <button id="addShotBtn" class="fab" type="button" aria-label="Add shot">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
+            <span>Add shot</span>
+          </button>
         </div>
 
         <div id="photoPanel" role="tabpanel" aria-labelledby="tabPhotos" hidden>
-          <p class="muted photo-intro">Separate from the video list. Capture one image of each subject. The list is in curation order.</p>
+          <div class="callout">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8h3l2-3h6l2 3h3v11H4z"/><circle cx="12" cy="13" r="3.5"/></svg>
+            <p>Separate from the video list. Capture one image of each subject. The list is in curation order.</p>
+          </div>
           <ol id="photoList" class="photo-list"></ol>
         </div>
       </div>
     </main>
   </div>
 
+  <!-- ===== Add a shot ===== -->
   <div id="sheetBackdrop" class="backdrop sheet-backdrop" hidden></div>
   <section id="addSheet" class="sheet" role="dialog" aria-modal="true" aria-labelledby="addTitle" hidden>
     <form id="addForm" novalidate>
+      <div class="sheet-grabber" aria-hidden="true"></div>
       <div class="sheet-head">
-        <h2 id="addTitle">Add a shot</h2>
-        <button id="addClose" class="icon-btn" type="button" aria-label="Close">
+        <h2 id="addTitle">New shot</h2>
+        <button id="addClose" class="icon-btn icon-btn-soft" type="button" aria-label="Close">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>
         </button>
       </div>
-      <div class="sheet-body stack">
-        <label for="addName">Shot name</label>
-        <input id="addName" type="text" maxlength="200" autocomplete="off" enterkeyhint="next">
-        <label for="addSection">Section</label>
-        <select id="addSection"></select>
-        <label for="addDesc">What to capture <span class="muted">(optional)</span></label>
-        <textarea id="addDesc" rows="3" maxlength="2000"></textarea>
-        <fieldset class="loc-box">
-          <legend>Location</legend>
-          <div id="addLocChosen" class="loc-chosen" hidden>
-            <span id="addLocText"></span>
-            <button id="addLocClear" class="chip-btn" type="button">Change</button>
-          </div>
-          <div id="addLocPick" class="loc-pick">
-            <div id="addSearchWrap">
-              <label for="addSearch" class="sr-only">Search for a place or address</label>
+      <div class="sheet-body">
+        <div class="field-group">
+          <label class="field">
+            <span class="field-label">Shot name</span>
+            <input id="addName" type="text" maxlength="200" autocomplete="off" enterkeyhint="next" placeholder="e.g. Main Street café strip">
+          </label>
+          <label class="field">
+            <span class="field-label">Section</span>
+            <select id="addSection"></select>
+          </label>
+          <label class="field">
+            <span class="field-label">What to capture <span class="optional">Optional</span></span>
+            <textarea id="addDesc" rows="2" maxlength="2000" placeholder="Angle, subject, timing…"></textarea>
+          </label>
+        </div>
+
+        <h3 class="group-heading">Location</h3>
+        <div id="addLocChosen" class="loc-chosen" hidden>
+          <span class="loc-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M12 21s-6.5-5.6-6.5-11A6.5 6.5 0 0 1 18.5 10c0 5.4-6.5 11-6.5 11z"/><circle cx="12" cy="10" r="2.3"/></svg></span>
+          <span id="addLocText" class="loc-text"></span>
+          <button id="addLocClear" class="link-btn" type="button">Change</button>
+        </div>
+        <div id="addLocPick" class="loc-pick">
+          <div id="addSearchWrap" class="search-wrap">
+            <label for="addSearch" class="sr-only">Search for a place or address</label>
+            <div class="search-field">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="M20 20l-4.2-4.2"/></svg>
               <input id="addSearch" type="search" placeholder="Search a place or address" autocomplete="off" enterkeyhint="search">
-              <p id="addSearchMsg" class="muted loc-hint" aria-live="polite"></p>
-              <ul id="addResults" class="results"></ul>
             </div>
-            <button id="addUseGps" class="btn ghost-dark" type="button">Use my current location</button>
-            <p class="muted loc-hint">Or save and tap the map to place it.</p>
+            <p id="addSearchMsg" class="hint" aria-live="polite"></p>
+            <ul id="addResults" class="results"></ul>
           </div>
-        </fieldset>
-        <p id="addMsg" class="msg" role="alert"></p>
+          <button id="addUseGps" class="row-btn" type="button">
+            <span class="row-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M12 3.5v3M12 17.5v3M3.5 12h3M17.5 12h3"/><circle cx="12" cy="12" r="5"/></svg></span>
+            <span class="row-text">Use my current location</span>
+            <svg class="chev" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6l6 6-6 6"/></svg>
+          </button>
+          <p class="hint">Or save it and drop a pin on the map.</p>
+        </div>
+        <p id="addMsg" class="form-error" role="alert"></p>
       </div>
       <div class="sheet-foot">
-        <button id="addSave" class="btn primary" type="submit">Save &amp; place on map</button>
-        <button id="addNoLoc" class="btn ghost" type="button">Save without location</button>
+        <button id="addSave" class="btn btn-primary btn-block btn-lg" type="submit">Save &amp; place on map</button>
+        <button id="addNoLoc" class="btn btn-plain btn-block" type="button">Save without location</button>
       </div>
     </form>
   </section>
+
+  <!-- ===== Action sheet (menus and confirmations) ===== -->
+  <div id="actionBackdrop" class="backdrop action-backdrop" hidden></div>
+  <div id="actionSheet" class="action-sheet" role="dialog" aria-modal="true" aria-labelledby="actionTitle" hidden>
+    <div class="action-group">
+      <div id="actionHead" class="action-head">
+        <div id="actionTitle" class="action-title"></div>
+        <div id="actionMsg" class="action-msg"></div>
+      </div>
+      <div id="actionList" class="action-list"></div>
+    </div>
+    <button id="actionCancel" class="action-cancel" type="button">Cancel</button>
+  </div>
 
   <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
 </div>
