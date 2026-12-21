@@ -336,6 +336,7 @@ function ensureMap() {
     L: window.L, tileUrl: MAP_TILE_URL, attribution: MAP_ATTRIBUTION,
     onMarkerTap: id => selectShot(id, { popup: true }),
   });
+    fieldMap.map.doubleClickZoom?.disable();
   if (geocoder) fieldMap.addAttribution('Locations by <a href="https://www.geoapify.com/" target="_blank" rel="noopener">Geoapify</a>');
   applyMapHidden(localStorage.getItem(MAP_HIDDEN_KEY) === '1');
   return fieldMap;
